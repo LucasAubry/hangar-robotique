@@ -1,7 +1,8 @@
 """Render live MuJoCo states published by the machines assigned to the run."""
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from display_renderer import DisplayRenderer
-from PySide6.QtWidgets import (QWidget, QLabel, QPushButton, QComboBox, QVBoxLayout,
+from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QComboBox, QVBoxLayout,
                                QHBoxLayout, QGridLayout, QSizePolicy)
 import numpy as np
 import mujoco as mj
@@ -18,6 +19,11 @@ class LiveView(QWidget):
         self.confirm = confirm
         self.session = self.renderer = self.last = self.pending = None
         self.limit = 2
+        self.focus_id = None
+        self.visible_ids = []
+        self.press = None
+        self.click_targets = {}
+        self.grid_camera = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.objective = QLabel()
@@ -28,6 +34,13 @@ class LiveView(QWidget):
         self.view_mode.setAccessibleName('Angle de vue')
         self.view_mode.addItems(['Vue extérieure', 'Caméra à la pince'])
         top = QHBoxLayout()
+        self.back = QPushButton('Retour à la grille')
+        self.back.clicked.connect(self.leave_focus)
+        self.back.hide()
+        self.escape = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        self.escape.activated.connect(self.leave_focus)
+        self.escape.setEnabled(False)
+        top.addWidget(self.back)
         top.addWidget(self.objective, 1)
         top.addStretch()
         top.addWidget(self.machine)
@@ -46,6 +59,11 @@ class LiveView(QWidget):
             label = QLabel()
             view = view_class(camera)
             view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+            view.setFocusPolicy(Qt.StrongFocus)
+            for target in (box,label,view):
+                self.click_targets[target] = i
+                target.installEventFilter(self)
+                target.setCursor(Qt.PointingHandCursor)
             col.addWidget(label)
             col.addWidget(view, 1)
             self.grid.addWidget(box, i//2, i%2)
@@ -65,6 +83,49 @@ class LiveView(QWidget):
         self.status = QLabel()
         layout.addWidget(self.status)
 
+    def eventFilter(self, target, event):
+        index = self.click_targets.get(target)
+        if index is None or self.focus_id is not None or index >= len(self.visible_ids):
+            return super().eventFilter(target,event)
+        trial = self.visible_ids[index]
+        kind = event.type()
+        if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            self.press = (target,trial,event.globalPosition())
+            # The image must also receive the press to start orbiting. Handle
+            # captions and the surrounding tile here before Qt bubbles it up.
+            if target is not self.tiles[index][2]:
+                return True
+        elif kind == QEvent.MouseMove and self.press:
+            if (event.globalPosition()-self.press[2]).manhattanLength() >= QApplication.startDragDistance():
+                self.press = None
+        elif kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+            press,self.press = self.press,None
+            if (press and press[:2] == (target,trial) and target.rect().contains(event.position().toPoint())
+                    and (event.globalPosition()-press[2]).manhattanLength() < QApplication.startDragDistance()):
+                self.open_focus(trial)
+                return True
+        elif kind == QEvent.KeyPress and event.key() in (Qt.Key_Return,Qt.Key_Enter,Qt.Key_Space):
+            self.open_focus(trial)
+            return True
+        return super().eventFilter(target,event)
+
+    def open_focus(self, trial):
+        self.focus_id = trial
+        self.grid_camera = (self.view_mode.currentIndex(),self.camera.azimuth,self.camera.elevation,self.camera.distance)
+        self.back.show()
+        self.back.setFocus()
+        self.escape.setEnabled(True)
+        self.last = None
+
+    def leave_focus(self):
+        if self.grid_camera is not None:
+            mode,self.camera.azimuth,self.camera.elevation,self.camera.distance = self.grid_camera
+            self.view_mode.setCurrentIndex(mode)
+        self.focus_id = self.grid_camera = self.press = None
+        self.back.hide()
+        self.escape.setEnabled(False)
+        self.last = None
+
     def confirm_review(self, verdict):
         if self.pending:
             self.confirm(self.pending['peer'], verdict, self.pending['job'])
@@ -75,6 +136,8 @@ class LiveView(QWidget):
             self.renderer = None
 
     def begin(self, run, observation=''):
+        self.leave_focus()
+        self.visible_ids = []
         self.reading = 'Caméra · '+observation if observation else ''
         self.pending = self.last = None
         self.review.hide()
@@ -123,7 +186,14 @@ class LiveView(QWidget):
         rows = [(f,i) for f in frames for i in range(len(f['positions']))]
         # Prioritize the pending verdict, then current trials over finished batches.
         rows.sort(key=lambda t: (not (busy and t[0].get('review')), bool(t[0]['results'])))
+        if self.focus_id is not None:
+            # Search all current frames: sorting or shrinking the grid must never
+            # replace the selected attempt with a different one in the same slot.
+            focused = [(f,i) for f,i in rows if (f['job'],i)==self.focus_id]
+            if focused:rows = focused
+            else:self.leave_focus()
         rows = rows[:self.limit]
+        self.visible_ids = [(f['job'],i) for f,i in rows]
         self.pending = next((f for f,_ in rows if busy and f.get('review')), None)
         self.review.setVisible(bool(self.pending))
         if self.pending:
@@ -159,6 +229,8 @@ class LiveView(QWidget):
                     verdict = 'Distance finale' if distance is not None else 'Cible introuvable'
                 if distance is not None:
                     verdict += ' · ' + spatial_goal.format_distance(distance)
+            view.setAccessibleName(f"Essai {frame['first']+i}")
+            view.setCursor(Qt.OpenHandCursor if self.focus_id is not None else Qt.PointingHandCursor)
             label.setText(f"Essai {frame['first']+i}   ·   {verdict}")
             self.renderer.update_scene(self.data,camera=self.wrist_camera if self.view_mode.currentIndex()==1 else self.camera)
             view.picture(self.renderer.render(sizes[index]))

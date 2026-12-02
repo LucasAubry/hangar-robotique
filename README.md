@@ -19,7 +19,7 @@ Le premier lancement ouvre une scène vide. Dans **Outils → Importer un robot*
 
 Les compétences d’entraînement fournies dans le code utilisent une interface SO-101 avec des articulations, une pince, une caméra et des objets nommés. Une scène compatible peut être installée localement dans `assets/` sous le nom attendu par `physics.SCENES`. Adapter un autre bras aux tâches d’entraînement demande d’adapter le contrôleur, ses observations et son critère de résultat.
 
-Depuis une scène compatible, lance des essais puis sélectionne une consigne à gauche pour la réentraîner. **Historique** donne accès aux trajectoires, aux scores et aux distances finales. Le graphique conserve l’ordre chronologique quand la liste est triée par résultat. Les scores et trajectoires sont enregistrés dans une base SQLite sur l’ordinateur qui coordonne les essais.
+Depuis une scène compatible, lance des essais puis sélectionne une consigne à gauche pour la réentraîner. En direct, clique sur un essai pour l’agrandir. **Retour à la grille** ou **Échap** rétablit les autres vues pendant que l’entraînement continue. **Historique** donne accès aux trajectoires, aux scores et aux distances finales. Le graphique conserve l’ordre chronologique quand la liste est triée par résultat. Les scores et trajectoires sont enregistrés dans une base SQLite sur l’ordinateur qui coordonne les essais.
 
 ## Modules facultatifs du Mac
 
