@@ -21,6 +21,7 @@
 !/physics.py
 !/previews.py
 !/progress_plot.py
+!/scene_objects.py
 !/spatial_goal.py
 !/theme.py
 !/trial_history.py

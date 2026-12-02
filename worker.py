@@ -69,7 +69,7 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print):
                     lesson=task.get('lesson');lessons.validate(lesson)
                     if task['scene'] not in SCENES or not 1<=len(params)<=8:raise ValueError('Lot incorrect')
                     if ball_grasp.matches(lesson):
-                        if task['scene']!='objects' or len(params)!=1 or not ball_grasp.valid_params(params[0]):raise ValueError('Prise de balle incorrecte')
+                        if len(params)!=1 or not ball_grasp.valid_params(params[0]):raise ValueError('Prise de balle incorrecte')
                     elif free_grasp.matches(lesson):
                         if not all(len(p)==free_grasp.PARAM_COUNT and all(-1<=a<=1 for a in p) for p in params):raise ValueError('Commandes incorrectes')
                     elif lesson:
@@ -80,7 +80,7 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print):
                         return c.post('/frame',dict(identity,job=task['id'],step=step,total=total,stage=stage,positions=positions.round(6).tolist()))['active']
                     log(f"Calcul de {len(params)} essais · {backend}")
                     running['job']=task['id'];pending=dict(identity,job=task['id'])
-                    try:pending['results']=compute(task['scene'],task['second'],params,lesson,send_frame if task.get('live') else None,record=bool(task.get('record')))
+                    try:pending['results']=compute(task['scene'],task['second'],params,lesson,send_frame if task.get('live') else None,record=bool(task.get('record')),layout=task.get('layout'))
                     except Exception as e:pending['error']=str(e);log('Erreur de calcul : '+str(e))
                 except (OSError,http.client.HTTPException) as e:
                     if last!='lost':log('Mac inaccessible · nouvelle tentative : '+str(e));last='lost'

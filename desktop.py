@@ -1,3 +1,4 @@
+import copy
 import json
 import platform
 import sqlite3
@@ -7,8 +8,9 @@ import numpy as np
 import mujoco as mj
 from PySide6.QtCore import Qt,QTimer,QPoint,QSize,QStandardPaths,Signal,QProcess
 from PySide6.QtGui import QImage,QPixmap
-from PySide6.QtWidgets import (QApplication,QWidget,QLabel,QLineEdit,QPushButton,QComboBox,QVBoxLayout,QHBoxLayout,QGridLayout,QStackedWidget,QDialog,QCheckBox,QSpinBox,QFileDialog,QInputDialog,QMessageBox,QFrame,QSizePolicy,QListWidget,QListWidgetItem)
-from physics import SCENES,Rig,HOME,load,reset,prepare,cpu_batch,ASSETS,place_cube
+from PySide6.QtWidgets import (QApplication,QMenu,QWidget,QLabel,QLineEdit,QPushButton,QComboBox,QVBoxLayout,QHBoxLayout,QGridLayout,QStackedWidget,QDialog,QCheckBox,QSpinBox,QFileDialog,QInputDialog,QMessageBox,QFrame,QSizePolicy,QListWidget,QListWidgetItem)
+from physics import SCENES,Rig,HOME,load,reset,prepare,cpu_batch,ASSETS,place_cube,scene_model
+import scene_objects
 import free_grasp
 import spatial_goal
 import ball_grasp
@@ -232,12 +234,28 @@ class App(QWidget):
         tools.setContentsMargins(0,0,0,0)
         self.importer=button('Importer un robot…',self.import_scene)
         self.reset_button=button('Réinitialiser la scène',self.restart)
-        self.placement=button('Placer le cube',self.toggle_placement)
+        self.pending_kind=None
+        self.object_picker=QComboBox()
+        self.object_picker.setAccessibleName('Objet à déplacer')
+        self.placement=button('Déplacer',self.toggle_placement)
+        self.add_object=QPushButton('Ajouter un objet')
+        self.object_menu=QMenu(self.add_object)
+        self.add_object.setMenu(self.object_menu)
+        self.kind_actions={}
+        for kind,entry in scene_objects.KINDS.items():
+            action=self.object_menu.addAction(entry[0])
+            action.triggered.connect(lambda _,k=kind:self.begin_add(k))
+            self.kind_actions[kind]=action
+        self.object_menu.addSeparator()
+        self.remove_object=self.object_menu.addAction('Retirer l’objet sélectionné')
+        self.remove_object.triggered.connect(self.remove_selected_object)
+        self.object_menu.aboutToShow.connect(self.update_object_menu)
         self.placement.setCheckable(True)
         self.new_action=button('Nouvelle action…',self.new_lesson)
         self.example_button=button('Prise fournie',self.select_example)
         self.example_button.setVisible(bool(self.packs))
-        tools.addLayout(row(self.importer,self.reset_button,self.placement,self.new_action,self.example_button))
+        tools.addLayout(row(self.importer,self.reset_button,self.new_action,self.example_button))
+        tools.addLayout(row(self.object_picker,self.placement,self.add_object))
         self.manual=QWidget()
         pad=QGridLayout(self.manual)
         pad.setContentsMargins(0,0,0,0)
@@ -367,18 +385,23 @@ class App(QWidget):
                         self.preview_icons[key,i]=roots[root]
                     else:self.preview_icons[key,i]=icon
 
-    def change(self,*_):
+    def model_for_layout(self,key,layout):
+        if key in self.packs:return scene_model(key,layout)
+        edits=scene_objects.freeze(layout)
+        if key in self.custom_models and not any(edits):return self.custom_models[key]
+        return scene_objects.compile_scene('' if key=='empty' else key,*edits)
+
+    def change(self,*_,layout=None):
         self.tabs.setCurrentIndex(0)
         key=self.scenes.currentData()
         try:
-            if key=='empty':
-                model=mj.MjModel.from_xml_string('<mujoco><visual><rgba haze=".08 .10 .12 1"/></visual><worldbody><light pos="0 0 2"/><geom type="plane" size="1 1 .01" rgba=".2 .24 .28 1"/></worldbody></mujoco>')
-            else:model=self.custom_models[key] if key in self.custom_models else load(key)
+            if layout is None:layout=self.history.layout(key)
+            model=self.model_for_layout(key,layout)
             renderer=DisplayRenderer(model)
         except Exception as e:
             QMessageBox.warning(self,'Scène illisible',str(e));self.scenes.blockSignals(True);self.scenes.setCurrentIndex(self.scenes.findData(getattr(self,'key','solo')));self.scenes.blockSignals(False);return
         if self.live:self.live.close()
-        self.key=key;self.m=model;self.live=renderer;self.d=mj.MjData(model)
+        self.layout_state=layout;self.key=key;self.m=model;self.live=renderer;self.d=mj.MjData(model)
         self.bots.blockSignals(True);self.bots.clear()
         if key not in self.packs:
             for i in range(self.m.nu):self.bots.addItem(self.m.actuator(i).name or f'Moteur {i+1}',i)
@@ -393,6 +416,7 @@ class App(QWidget):
         self.cam.azimuth=115;self.cam.elevation=-22;self.cam.distance=.74 if key=='solo' else .94
         self.cam.lookat[:]=[.13 if key=='solo' else .24,0,.13]
         if key not in self.packs:self.cam.lookat[:]=model.stat.center;self.cam.distance=max(.2,2*model.stat.extent)
+        self.reload_objects()
         self.restart();self.select_bot()
     def select_bot(self,*_):
         self.toggle_placement(False)
@@ -415,17 +439,110 @@ class App(QWidget):
         self.add_previews(key,model,i)
         if self.scenes.currentIndex()==i:self.change()
         else:self.scenes.setCurrentIndex(i)
+    def reload_objects(self,selected=None):
+        self.object_picker.clear()
+        labels={'blue_cube':'Cube bleu','ball':'Balle orange'}
+        counts={}
+        for index,(kind,*_) in enumerate(self.layout_state.get('added',[])):
+            counts[kind]=counts.get(kind,0)+1
+            label=scene_objects.KINDS[kind][0]
+            labels[scene_objects.added_name(kind,index)]=label if counts[kind]==1 else f'{label} {counts[kind]}'
+        for i in range(1,self.m.nbody):
+            if scene_objects.movable(self.m,i):
+                name=self.m.body(i).name
+                self.object_picker.addItem(labels.get(name,name),name)
+        if selected:self.object_picker.setCurrentIndex(self.object_picker.findData(selected))
+        for kind,action in self.kind_actions.items():
+            preferred=scene_objects.KINDS[kind][5]
+            exists=preferred and mj.mj_name2id(self.m,mj.mjtObj.mjOBJ_BODY,preferred)>=0
+            action.setEnabled(not exists and len(self.layout_state.get('added',[]))<scene_objects.LIMIT)
+
+    def selected_addition(self):
+        for index,(kind,*_) in enumerate(self.layout_state.get('added',[])):
+            if scene_objects.added_name(kind,index)==self.object_picker.currentData():return index
+        return None
+
+    def update_object_menu(self):
+        self.remove_object.setEnabled(self.selected_addition() is not None)
+
+    def remove_selected_object(self):
+        index=self.selected_addition()
+        if index is None:return
+        layout=copy.deepcopy(self.layout_state)
+        layout['added'].pop(index)
+        bot=self.bots.currentIndex()
+        camera=(self.cam.azimuth,self.cam.elevation,self.cam.distance,self.cam.lookat.copy())
+        try:
+            self.model_for_layout(self.key,layout)
+            self.history.save_layout(self.key,layout)
+        except (ValueError,RuntimeError,sqlite3.Error) as error:
+            self.state.setText(str(error))
+            return
+        self.change(layout=layout)
+        self.bots.setCurrentIndex(bot)
+        self.cam.azimuth,self.cam.elevation,self.cam.distance,self.cam.lookat[:]=camera
+        self.state.setProperty('series',None)
+        self.state.setText('Objet retiré')
+
+    def begin_add(self,kind):
+        self.toggle_placement(True)
+        self.pending_kind=kind
+        self.state.setText(f'{scene_objects.KINDS[kind][0]} · Clique sur la table pour l’ajouter.')
+
     def toggle_placement(self,active):
+        self.pending_kind=None
         self.placement.setChecked(active)
         self.exterior.placing=active
         self.exterior.setCursor(Qt.CrossCursor if active else Qt.ArrowCursor)
         if active:
             self.stop_archive()
-            self.play=None
+            self.state.setProperty('series',None)
             self.state.setText('Clique sur la table dans la vue extérieure.')
 
+    def edit_object(self,xy):
+        layout=copy.deepcopy(self.layout_state)
+        coords=list(scene_objects.coordinates(xy))
+        added=layout.setdefault('added',[])
+        if self.pending_kind:
+            name=scene_objects.added_name(self.pending_kind,len(added))
+            added.append([self.pending_kind,*coords])
+        else:
+            name=self.object_picker.currentData()
+            if not name:return
+            for index,entry in enumerate(added):
+                if scene_objects.added_name(entry[0],index)==name:
+                    added[index]=[entry[0],*coords]
+                    break
+            else:layout.setdefault('moved',{})[name]=coords
+        model=self.model_for_layout(self.key,layout)
+        data=mj.MjData(model)
+        # New primitives append a free joint. Preserve the running scene except for
+        # the edited object, which starts upright and at rest at the chosen point.
+        data.qpos[:self.m.nq]=self.d.qpos
+        data.qvel[:self.m.nv]=self.d.qvel
+        data.ctrl[:]=self.d.ctrl
+        joint=model.body(name).jntadr[0]
+        q=model.jnt_qposadr[joint]
+        v=model.jnt_dofadr[joint]
+        data.qpos[q:q+7]=model.qpos0[q:q+7]
+        data.qvel[v:v+6]=0
+        mj.mj_forward(model,data)
+        renderer=DisplayRenderer(model)
+        try:self.history.save_layout(self.key,layout)
+        except Exception:
+            renderer.close()
+            raise
+        self.live.close()
+        self.layout_state=layout
+        self.m,self.d,self.live=model,data,renderer
+        if self.rig:self.rig=Rig(model,self.bots.currentData()=='second')
+        self.reload_objects(name)
+        self.toggle_placement(False)
+        self.state.setText(self.object_picker.currentText()+' en place')
+        self.refresh()
+
     def place_on_table(self,x,y):
-        if not self.rig or not self.exterior.placing:return
+        if not self.exterior.placing or self.exterior.source is None:return
         self.live.update_scene(self.d,camera=self.cam)
         left,right=self.live.scene.camera
         origin=(left.pos+right.pos)*.5
@@ -436,13 +553,10 @@ class App(QWidget):
         ray=forward + up*((.5-y)*scale) + side*((x-.5)*scale*self.exterior.source.width()/self.exterior.source.height())
         if ray[2]<-.001:
             point=origin-origin[2]*ray/ray[2]
-            radial=self.rig.xy(point)-[.0388353,0]
-            if .115<=np.linalg.norm(radial)<=.255 and abs(np.arctan2(radial[1],radial[0]))<=1.35:
-                place_cube(self.m,self.d,point[:2])
-                self.toggle_placement(False)
-                self.state.setText('Cube placé')
-                return
-        self.state.setText('Clique sur la table, à portée de la pince.')
+            try:self.edit_object(point[:2].tolist())
+            except (ValueError,RuntimeError,sqlite3.Error) as error:self.state.setText(str(error))
+            return
+        self.state.setText('Clique sur la surface de la table.')
 
     def restart(self):
         self.stop_archive()
@@ -609,8 +723,8 @@ class App(QWidget):
             if len(items)!=1:raise ValueError('Précise le nom de la leçon à lancer.')
             item=items[0]
         elif skill=='grasp' and target=='ball':
-            if len(self.balls)!=1 or self.key!='objects':
-                raise ValueError('Une balle doit être repérée dans la scène « Cube et balle ».')
+            if len(self.balls)!=1 or not self.has_ball():
+                raise ValueError('La caméra doit repérer une balle orange pour lancer cette prise.')
             item=self.store.items.get(ball_grasp.ID) or {'id':ball_grasp.ID,'goal':ball_grasp.GOAL,'name':ball_grasp.NAME,'learned':{}}
         elif skill in ('grasp','displace','optimize'):
             if target=='any_cube' and sum(map(len,self.seen.values()))==1:
@@ -634,6 +748,9 @@ class App(QWidget):
                 self.store.items[item['id']]=item
                 self.store.write()
 
+    def has_ball(self):
+        return mj.mj_name2id(self.m,mj.mjtObj.mjOBJ_GEOM,'ball_surface')>=0
+
     def start_series(self):
         if self.selected is None:self.start_instruction();return
         title,item=self.history.action(self.selected)
@@ -648,8 +765,8 @@ class App(QWidget):
         lesson={k:item[k] for k in ('id','poses','goal','objective') if k in item} if item else None
         if avoid_red and lesson:lesson['avoid_red']=True
         if ball_grasp.matches(lesson):
-            if self.key!='objects':
-                self.state.setText('Choisis la scène « Cube et balle ».');return False
+            if not self.has_ball():
+                self.state.setText('Ajoute une balle orange à la scène.');return False
             lesson['ball_xy']=self.d.body('ball').xpos[:2].tolist()
             lesson['training']=self.ball_training.isChecked()
         if free_grasp.matches(lesson) or ball_grasp.matches(lesson):
@@ -664,7 +781,7 @@ class App(QWidget):
             result=json.loads(prior['result'])
             seed=result.get('used') or json.loads(prior['params'])
         try:
-            self.manager.start(self.key,self.rig.prefix=='b_',enabled,self.maximum.value(),(ball_grasp.matches(lesson) or self.until.isChecked()),lesson,live,seed,self.views.value(),request or (item['name'] if item else BUILTIN_NAME),key,item)
+            self.manager.start(self.key,self.rig.prefix=='b_',enabled,self.maximum.value(),(ball_grasp.matches(lesson) or self.until.isChecked()),lesson,live,seed,self.views.value(),request or (item['name'] if item else BUILTIN_NAME),key,item,layout=self.layout_state)
             self.stop_archive()
             self.selected=key
             self.reload_sidebar(key)
@@ -693,7 +810,7 @@ class App(QWidget):
                     current['leases'][job['id']]['params']=params
                 def frame(step,total,q,stage=''):
                     return self.manager.frame('local',job['id'],step,total,q.tolist(),stage)
-                results=cpu_batch(job['scene'],job['second'],params,job['lesson'],frame if job['live'] else None,record=job.get('record',False))
+                results=cpu_batch(job['scene'],job['second'],params,job['lesson'],frame if job['live'] else None,record=job.get('record',False),layout=job.get('layout'))
                 self.manager.finish('local',job['id'],results)
             except Exception as e:self.manager.finish('local',job['id'],[],str(e))
     def refresh(self):
@@ -719,11 +836,15 @@ class App(QWidget):
             self.begin.setEnabled(bool(self.rig) and not busy and any_enabled)
             reading=self.reader is not None
             if reading:self.begin.setEnabled(False);self.replay.setEnabled(False)
-            self.ball_training.setVisible(self.key=='objects')
+            self.ball_training.setVisible(bool(self.rig) and self.has_ball())
             self.ball_training.setEnabled(not busy and not reading and not self.draft)
             self.manual.setEnabled(not reading)
             drafting=self.draft is not None
-            for w in [self.instruction,self.try_instruction,self.placement]:w.setEnabled(bool(self.rig) and not busy and not drafting and not reading)
+            editable=not (busy or drafting or reading)
+            self.object_picker.setEnabled(editable and self.object_picker.count()>0 and not self.exterior.placing)
+            self.placement.setEnabled(editable and (self.object_picker.count()>0 or self.exterior.placing))
+            self.add_object.setEnabled(editable)
+            for w in [self.instruction,self.try_instruction]:w.setEnabled(bool(self.rig) and not busy and not drafting and not reading)
             self.new_action.setVisible(not drafting);self.new_action.setEnabled(bool(self.rig) and not busy and not reading)
             self.tools_button.setEnabled(not busy and not reading and not drafting)
             for w in [self.goal,self.add_pose,self.finish_lesson,self.cancel_lesson]:w.setVisible(drafting)
@@ -787,6 +908,7 @@ class App(QWidget):
         self.tools_button.setChecked(False)
         self.summary_version=None
         if key is None:
+            self.show_layout(self.key,self.history.layout(self.key))
             self.action_list.setCurrentRow(-1)
             self.instruction.clear()
             self.state.clear()
@@ -801,16 +923,25 @@ class App(QWidget):
         self.reload_sidebar(key)
         self.select_action(key)
 
+    def show_layout(self,key,layout):
+        index=self.scenes.findData(key)
+        if index!=self.scenes.currentIndex() or self.layout_state!=layout:
+            self.scenes.blockSignals(True)
+            self.scenes.setCurrentIndex(index)
+            self.scenes.blockSignals(False)
+            self.change(layout=layout)
+
     def restore_action_scene(self,key):
         self.stop_archive()
         context=self.history.context(key)
         if context and context['scene'] not in self.packs:
             self.state.setText('Le modèle local de cette scène est requis.');return
         if context:
-            self.scenes.setCurrentIndex(self.scenes.findData(context['scene']))
+            layout=self.history.layout(context['scene'])
+            self.show_layout(context['scene'],layout)
             self.bots.setCurrentIndex(int(context['second']))
             self.restart()
-            lesson=json.loads(context['lesson']) or {}
+            lesson=(json.loads(context['lesson']) or {}) if not layout else {}
             if 'placement' in lesson:place_cube(self.m,self.d,lesson['placement'])
             if 'ball_xy' in lesson:
                 address=self.m.jnt_qposadr[self.m.body('ball').jntadr[0]]
@@ -884,7 +1015,7 @@ class App(QWidget):
         if trial['scene'] not in self.packs:
             self.state.setText('Le modèle local de cette scène est requis pour la relecture.');return
         self.stop_archive()
-        self.scenes.setCurrentIndex(self.scenes.findData(trial['scene']))
+        self.show_layout(trial['scene'],json.loads(trial['layout']))
         self.bots.setCurrentIndex(int(trial['second']))
         self.tabs.setCurrentIndex(0)
         self.state.setProperty('series',None)
@@ -893,7 +1024,7 @@ class App(QWidget):
             self.trace_play=(steps,positions,time.monotonic())
             self.state.setText(f'Relecture · essai {num}')
         else:
-            _,_,self.d,commands=prepare(trial['scene'],bool(trial['second']),[json.loads(trial['params'])],json.loads(trial['lesson']))
+            _,_,self.d,commands=prepare(trial['scene'],bool(trial['second']),[json.loads(trial['params'])],json.loads(trial['lesson']),self.layout_state)
             self.play=(commands[0],0)
             self.state.setText(f'Reconstitution MuJoCo · essai {num}')
         self.replay_source=(key,num)

@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QComb
                                QHBoxLayout, QGridLayout, QSizePolicy)
 import numpy as np
 import mujoco as mj
-from physics import load
+from physics import scene_model
 import free_grasp
 import spatial_goal
 import ball_grasp
@@ -142,7 +142,7 @@ class LiveView(QWidget):
         self.pending = self.last = None
         self.review.hide()
         self.session = run['session']
-        self.model = load(run['scene'])
+        self.model = scene_model(run['scene'],run.get('layout'))
         self.base_name = ('b_' if run['second'] else '') + 'base'
         self.data = mj.MjData(self.model)
         self.close_renderer()

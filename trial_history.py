@@ -47,6 +47,9 @@ class History:
                 CREATE TABLE IF NOT EXISTS migrations(id INTEGER PRIMARY KEY);
             """)
             db.execute('BEGIN IMMEDIATE')
+            if 'layout' not in {col[1] for col in db.execute('PRAGMA table_info(runs)')}:
+                db.execute("ALTER TABLE runs ADD COLUMN layout TEXT NOT NULL DEFAULT '{}'")
+            db.execute('CREATE TABLE IF NOT EXISTS scene_layouts(scene TEXT PRIMARY KEY,layout TEXT NOT NULL)')
             if not db.execute('SELECT 1 FROM migrations WHERE id=1').fetchone():
                 if include_builtin:self.put(db, BUILTIN, BUILTIN_NAME, None)
                 for item in legacy.values():
@@ -70,6 +73,15 @@ class History:
         with self.db() as db:
             self.put(db,action_key(item),item['name'] if item else BUILTIN_NAME,item)
 
+    def layout(self,scene):
+        with self.db() as db:
+            row=db.execute('SELECT layout FROM scene_layouts WHERE scene=?',(scene,)).fetchone()
+            return json.loads(row[0]) if row else {}
+
+    def save_layout(self,scene,layout):
+        with self.db() as db:
+            db.execute('INSERT OR REPLACE INTO scene_layouts VALUES(?,?)',(scene,json.dumps(layout)))
+
     def actions(self):
         with self.db() as db:
             return [(r['key'],r['title']) for r in db.execute('SELECT key,title FROM actions ORDER BY rowid DESC')]
@@ -86,8 +98,8 @@ class History:
             # Adopt the actual request when first exercising an imported skill.
             db.execute('UPDATE actions SET title=? WHERE key=? AND NOT EXISTS(SELECT 1 FROM runs WHERE action=?)',
                        (run['request'],key,key))
-            db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?)',(run['session'],key,run['scene'],run['second'],
-                       json.dumps(run['lesson']),run['request']))
+            db.execute('INSERT INTO runs(id,action,scene,second,lesson,request,layout) VALUES(?,?,?,?,?,?,?)',(run['session'],key,run['scene'],run['second'],
+                       json.dumps(run['lesson']),run['request'],json.dumps(run.get('layout',{}))))
 
     def reserve(self,key,count):
         with self.db() as db:
@@ -126,7 +138,7 @@ class History:
 
     def context(self,key):
         with self.db() as db:
-            return db.execute('SELECT scene,second,lesson FROM runs WHERE action=? ORDER BY rowid DESC LIMIT 1',(key,)).fetchone()
+            return db.execute('SELECT scene,second,lesson,layout FROM runs WHERE action=? ORDER BY rowid DESC LIMIT 1',(key,)).fetchone()
 
     def count(self,key):
         with self.db() as db:
@@ -144,7 +156,7 @@ class History:
 
     def trial(self,key,num):
         with self.db() as db:
-            return db.execute('SELECT t.*,r.scene,r.second,r.lesson FROM trials t JOIN runs r ON r.id=t.run '
+            return db.execute('SELECT t.*,r.scene,r.second,r.lesson,r.layout FROM trials t JOIN runs r ON r.id=t.run '
                               'WHERE t.action=? AND t.num=?',(key,num)).fetchone()
 
     def delete(self,key):

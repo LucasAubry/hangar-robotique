@@ -15,6 +15,8 @@ python desktop.py
 
 Le premier lancement ouvre une scène vide. Dans **Outils → Importer un robot**, choisis ton fichier MJCF (.xml) ou URDF (.urdf). Conserve les maillages et textures à leurs emplacements relatifs. Le sélecteur génère ses vignettes à partir de la géométrie locale. Pour un modèle importé, les commandes manuelles agissent sur les actionneurs exposés par MuJoCo.
 
+Dans **Outils**, sélectionne un objet, clique sur **Déplacer**, puis clique sur la table dans la vue **Scène**. **Ajouter un objet** propose les formes disponibles. La disposition est enregistrée sur ce Mac et chaque série conserve celle de ses essais pour la relecture.
+
 ## Entraînement et relecture
 
 Les compétences d’entraînement fournies dans le code utilisent une interface SO-101 avec des articulations, une pince, une caméra et des objets nommés. Une scène compatible peut être installée localement dans `assets/` sous le nom attendu par `physics.SCENES`. Adapter un autre bras aux tâches d’entraînement demande d’adapter le contrôleur, ses observations et son critère de résultat.

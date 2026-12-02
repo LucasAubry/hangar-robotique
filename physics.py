@@ -3,6 +3,7 @@ from pathlib import Path
 from functools import lru_cache
 import os
 import time
+import scene_objects
 import lessons
 import spatial_goal
 import free_grasp
@@ -19,12 +20,19 @@ JOINTS=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','g
 HOME=np.array([0.,-.85,.95,.95,0.,1.15])
 TIMES=(90,110,110,130,260)
 HOLD=250
-VERSION=12
+VERSION=13
 
 @lru_cache(maxsize=4)
 def load(scene):
     if scene not in SCENES: raise ValueError('Scène inconnue')
     return mj.MjModel.from_xml_path(str(ASSETS/(scene+'.xml')))
+
+def scene_model(scene,layout=None):
+    if scene not in SCENES:raise ValueError('Scène inconnue')
+    edits=scene_objects.freeze(layout)
+    if not any(edits):return load(scene)
+    return scene_objects.compile_scene(str(ASSETS/(scene+'.xml')),*edits)
+
 
 class Rig:
     def __init__(self,m,second=False):
@@ -109,15 +117,15 @@ class Trial:
     detected: bool
 
 
-def plan_trial(scene,second,params,lesson=None,live=None,record=None):
-    m=load(scene);rig=Rig(m,second)
+def plan_trial(scene,second,params,lesson=None,live=None,record=None,layout=None):
+    m=scene_model(scene,layout);rig=Rig(m,second)
     d=mj.MjData(m);reset(m,d,scene)
     # A passive partner is parked away from the test cube.
     if scene=='duo':
         idle=Rig(m,not second);d.ctrl[idle.a[0]]=1.15;d.qpos[idle.q[0]]=1.15
     mj.mj_forward(m,d)
     if ball_grasp.matches(lesson):
-        if scene!='objects':raise ValueError('Choisis la scène « Cube et balle ».')
+        if mj.mj_name2id(m,mj.mjtObj.mjOBJ_GEOM,'ball_surface')<0:raise ValueError('Ajoute une balle orange à la scène.')
         if 'placement' in lesson:place_cube(m,d,lesson['placement'])
         if 'ball_xy' in lesson:
             joint=m.body('ball').jntadr[0]
@@ -151,8 +159,8 @@ def plan_trial(scene,second,params,lesson=None,live=None,record=None):
     return Trial(m,rig,d,d,np.empty((0,m.nu)),np.stack(commands),True)
 
 
-def prepare(scene,second,params,lesson=None):
-    trial=plan_trial(scene,second,params,lesson)
+def prepare(scene,second,params,lesson=None,layout=None):
+    trial=plan_trial(scene,second,params,lesson,layout=layout)
     if ball_grasp.matches(lesson):
         _,commands=ball_grasp.episode(trial.model,trial.rig,trial.initial,params[0],replay=True)
         return trial.model,trial.rig,trial.initial,np.asarray(commands)[None,:,:]
@@ -210,9 +218,9 @@ def live_cpu(m,rig,d,ctrl,lesson,notify):
                 time.sleep(max(0,start+(i+1)*m.opt.timestep-time.monotonic()))
     return score_batch(m,rig,lesson,np.stack(goals,axis=1) if goals else None,np.stack(hold,axis=1))
 
-def start_batch(scene,second,params,lesson,live,record):
+def start_batch(scene,second,params,lesson,live,record,layout):
     scan=[] if record else None
-    trial=plan_trial(scene,second,params,lesson,live,scan)
+    trial=plan_trial(scene,second,params,lesson,live,scan,layout)
     paths=[[ [step,q.round(7).tolist()] for step,q in scan] for _ in params] if record else None
     return trial,paths
 
@@ -223,8 +231,8 @@ def attach_paths(results,paths):
     return results
 
 
-def cpu_batch(scene,second,params,lesson=None,live=None,record=False):
-    trial,paths=start_batch(scene,second,params,lesson,live,record)
+def cpu_batch(scene,second,params,lesson=None,live=None,record=False,layout=None):
+    trial,paths=start_batch(scene,second,params,lesson,live,record,layout)
     if not trial.detected:return attach_paths([dict(ok=False,score=-1.,measured=False) for _ in params],paths)
     m,rig,d,ctrl=trial.model,trial.rig,trial.world,trial.commands
     live=motion_frames(trial,live)
@@ -248,17 +256,17 @@ def cpu_batch(scene,second,params,lesson=None,live=None,record=False):
         results=score_batch(m,rig,lesson,goals,poses[:,-HOLD::5,:])
     return attach_paths(results,paths)
 
-def gpu_batch(scene,second,params,lesson=None,live=None,record=False):
-    if ball_grasp.matches(lesson):return cpu_batch(scene,second,params,lesson,live,record)
+def gpu_batch(scene,second,params,lesson=None,live=None,record=False,layout=None):
+    if ball_grasp.matches(lesson):return cpu_batch(scene,second,params,lesson,live,record,layout)
     import warp as wp
     import mujoco_warp as mw
     if not wp.is_cuda_available():raise RuntimeError('Aucun GPU NVIDIA CUDA disponible')
-    trial,paths=start_batch(scene,second,params,lesson,live,record)
+    trial,paths=start_batch(scene,second,params,lesson,live,record,layout)
     if not trial.detected:return attach_paths([dict(ok=False,score=-1.,measured=False) for _ in params],paths)
     m,rig,d,ctrl=trial.model,trial.rig,trial.world,trial.commands
     live=motion_frames(trial,live)
     with wp.ScopedDevice('cuda:0'):
-        gm=gpu_model(scene)
+        gm=gpu_model(m)
         gd=mw.put_data(m,d,nworld=len(params),nconmax=192,njmax=768)
         cmds=wp.array(ctrl.transpose(1,0,2).copy(),dtype=wp.float32)
         # Capture one warmed physics step, replay for each set of motor targets.
@@ -285,6 +293,6 @@ def gpu_batch(scene,second,params,lesson=None,live=None,record=False):
         return attach_paths(score_batch(m,rig,lesson,np.stack(goals,axis=1) if goals else None,np.stack(samples,axis=1)),paths)
 
 @lru_cache(maxsize=4)
-def gpu_model(scene):
+def gpu_model(model):
     import mujoco_warp as mw
-    return mw.put_model(load(scene))
+    return mw.put_model(model)

@@ -6,6 +6,7 @@ import sqlite3
 import hashlib, json, math, os, random, secrets, socket, ssl, threading, time
 from pathlib import Path
 from physics import VERSION, SCENES
+from scene_objects import freeze
 import lessons
 import spatial_goal
 import free_grasp
@@ -19,12 +20,14 @@ class Coordinator:
         self.key=secrets.token_urlsafe(24)
         self.rng=random.Random()
 
-    def start(self,scene,second,allowed,limit,until,lesson=None,live=False,seed=None,views=2,request="",action=None,item=None):
+    def start(self,scene,second,allowed,limit,until,lesson=None,live=False,seed=None,views=2,request="",action=None,item=None,layout=None):
+        additions,_=freeze(layout)
+        nq={'solo':13,'duo':19,'mixed':14,'objects':20}[scene]+7*len(additions)
         lessons.validate(lesson)
         with self.lock:
             if not allowed:raise ValueError('Sélectionne une machine de calcul.')
             if self.run and self.run['active']:raise ValueError('Une série est déjà en cours.')
-            run=dict(active=True,action=action,session=secrets.token_hex(8),scene=scene,second=second,allowed=set(allowed),limit=limit,until=until and not spatial_goal.matches(lesson),best_trial=None,
+            run=dict(layout=layout or {},nq=nq,active=True,action=action,session=secrets.token_hex(8),scene=scene,second=second,allowed=set(allowed),limit=limit,until=until and not spatial_goal.matches(lesson),best_trial=None,
                           lesson=lesson,live=live,views=max(1,min(4,int(views))),request=request,frames={},display_id=0,correction=None,seed=seed,started=time.monotonic(),participated=set(),completed=0,issued=0,wins=0,best=None,best_ok=False,leases={},retry=deque(),counts={},error='',last_batch=None)
 
             if self.history and action:self.history.start(run,action,item)
@@ -89,7 +92,7 @@ class Coordinator:
                     r.update(active=False,error='Historique indisponible · '+str(error));return {}
             r['leases'][job]=dict(peer=peer,slot=slot,params=params,expiry=now+30,first=first)
             r['display_id']+=len(params)
-            return dict(version=VERSION,id=job,params=params,scene=r['scene'],second=r['second'],lesson=r['lesson'],live=r['live'],record=bool(self.history and r['action'] and not r['live']))
+            return dict(version=VERSION,layout=r['layout'],id=job,params=params,scene=r['scene'],second=r['second'],lesson=r['lesson'],live=r['live'],record=bool(self.history and r['action'] and not r['live']))
 
     def frame(self,peer,job,step,total,positions,stage=''):
         with self.lock:
@@ -97,7 +100,7 @@ class Coordinator:
             lease=r and r['leases'].get(job)
             if not r or not r['active'] or not r['live'] or not lease or lease['peer']!=peer:return False
             if stage not in ('','search','found','grasp','missing') and stage not in ball_grasp.LABELS:raise ValueError('Phase inconnue')
-            nq={'solo':13,'duo':19,'mixed':14,'objects':20}[r['scene']]
+            nq=r['nq']
             maximum=3100 if ball_grasp.matches(r['lesson']) else 1500
             if len(positions)!=len(lease['params']) or not 1<=step<=total<=maximum:raise ValueError('Image incorrecte')
             if not all(len(q)==nq and all(math.isfinite(x) for x in q) for q in positions):raise ValueError('Positions incorrectes')
@@ -121,7 +124,7 @@ class Coordinator:
             for obs in results:
                 path=obs.get('trajectory')
                 if path is not None:
-                    nq={'solo':13,'mixed':14,'duo':19,'objects':20}[r['scene']]
+                    nq=r['nq']
                     if not isinstance(path,list) or not 1<=len(path)<=400:raise ValueError('Trajectoire incorrecte')
                     last=0
                     for step,q in path:
