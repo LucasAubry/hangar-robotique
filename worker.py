@@ -1,0 +1,98 @@
+"""Pull-only simulation worker. Only known scenes and numeric parameters are accepted."""
+import argparse, hashlib, hmac, http.client, json, socket, ssl, threading, time, uuid
+from urllib.parse import urlparse
+import lessons
+import free_grasp
+import ball_grasp
+from physics import VERSION, SCENES, cpu_batch, gpu_batch
+
+def backend_for(choice):
+    if choice!='cpu':
+        try:
+            import warp as wp
+            import mujoco_warp
+            wp.init()
+            if wp.is_cuda_available():return 'CUDA · '+wp.get_device('cuda:0').name,gpu_batch
+        except (ImportError,RuntimeError) as e:
+            if choice=='gpu':raise RuntimeError('CUDA indisponible : '+str(e)) from e
+        if choice=='gpu':raise RuntimeError('Aucune carte NVIDIA CUDA détectée.')
+    return 'CPU · MuJoCo',cpu_batch
+
+class Client:
+    def __init__(self,invite):
+        u=urlparse(invite.strip()); self.host=u.hostname;self.port=u.port;parts=u.path.strip('/').split('/')
+        if u.scheme!='atelier' or not self.host or not self.port or len(parts)!=2 or len(parts[0])!=64:raise ValueError('Invitation incorrecte')
+        self.pin,self.key=parts
+        self.context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);self.context.check_hostname=False;self.context.verify_mode=ssl.CERT_NONE
+    def post(self,path,msg):
+        c=http.client.HTTPSConnection(self.host,self.port,timeout=8,context=self.context)
+        try:
+            c.connect();digest=hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest()
+            if not hmac.compare_digest(self.pin,digest):raise ValueError('Identité du Mac différente de l’invitation')
+            c.request('POST',path,json.dumps(msg),{'Authorization':'Bearer '+self.key,'Content-Type':'application/json'})
+            response=c.getresponse()
+            if response.status!=200:raise ValueError('Invitation refusée ou agent incompatible')
+            return json.loads(response.read(32768))
+        finally:c.close()
+
+def run_agent(invite,choice='auto',stop=None,name=None,log=print):
+    stop=stop or threading.Event();c=Client(invite);backend,compute=backend_for(choice)
+    identity=dict(version=VERSION,peer=uuid.uuid5(uuid.NAMESPACE_DNS,socket.gethostname()+str(uuid.getnode())).hex,name=name or socket.gethostname(),backend=backend)
+    log('Connexion au Mac · '+backend)
+    extras=[]
+    def extra_lane(lane):
+        try:poll(dict(identity,lane=lane),lane)
+        except Exception as error:log('Canal interrompu · '+str(error))
+    def poll(identity,lane):
+        running={'job':None}
+        finished=threading.Event()
+        def heartbeat():
+            while not finished.wait(4) and not stop.is_set():
+                try:c.post('/pulse',dict(identity,claim=False,active_job=running['job']))
+                except (OSError,http.client.HTTPException,ValueError):pass
+        threading.Thread(target=heartbeat,daemon=True).start()
+        try:
+            last='';pending=None
+            while not stop.is_set():
+                try:
+                    if pending:
+                        c.post('/result',pending);pending=None;running['job']=None
+                    task=c.post('/pulse',identity)
+                    if not task:
+                        if last!='wait':log('Connecté · en attente d’essais');last='wait'
+                        stop.wait(.6);continue
+                    last='work';params=task['params']
+                    if lane==0 and not extras and task.get('live') and ball_grasp.matches(task.get('lesson')):
+                        for n in range(1,4):
+                            thread=threading.Thread(target=extra_lane,args=(n,),daemon=True)
+                            extras.append(thread);thread.start()
+                    lesson=task.get('lesson');lessons.validate(lesson)
+                    if task['scene'] not in SCENES or not 1<=len(params)<=8:raise ValueError('Lot incorrect')
+                    if ball_grasp.matches(lesson):
+                        if task['scene']!='objects' or len(params)!=1 or not ball_grasp.valid_params(params[0]):raise ValueError('Prise de balle incorrecte')
+                    elif free_grasp.matches(lesson):
+                        if not all(len(p)==free_grasp.PARAM_COUNT and all(-1<=a<=1 for a in p) for p in params):raise ValueError('Commandes incorrectes')
+                    elif lesson:
+                        if not all(len(p)==6*len(lesson['poses']) and all(-3.5<=a<=3.5 for a in p) for p in params):raise ValueError('Angles incorrects')
+                    elif not all(len(p)==2 and -.046<=p[0]<=.046 and .005<=p[1]<=.039 for p in params):raise ValueError('Prise incorrecte')
+                    def send_frame(step,total,positions,stage=''):
+                        if stop.is_set():return False
+                        return c.post('/frame',dict(identity,job=task['id'],step=step,total=total,stage=stage,positions=positions.round(6).tolist()))['active']
+                    log(f"Calcul de {len(params)} essais · {backend}")
+                    running['job']=task['id'];pending=dict(identity,job=task['id'])
+                    try:pending['results']=compute(task['scene'],task['second'],params,lesson,send_frame if task.get('live') else None,record=bool(task.get('record')))
+                    except Exception as e:pending['error']=str(e);log('Erreur de calcul : '+str(e))
+                except (OSError,http.client.HTTPException) as e:
+                    if last!='lost':log('Mac inaccessible · nouvelle tentative : '+str(e));last='lost'
+                    stop.wait(2)
+        finally:finished.set()
+    try:poll(identity,0)
+    finally:
+        stop.set()
+        for thread in extras:thread.join(timeout=2)
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--backend',choices=['auto','cpu','gpu'],default='auto')
+    args=parser.parse_args()
+    run_agent(input('Collez l’invitation du Mac, puis Entrée : '),args.backend)

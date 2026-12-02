@@ -1,0 +1,149 @@
+"""Goal-directed exploration of independent wrist and gripper commands."""
+from instructions import resolve
+import spatial_goal
+
+import mujoco as mj
+import numpy as np
+
+GOAL = 'explore_blue_cube'
+ID = 'instruction:cube-bleu:v1'
+NAME = 'Prendre le cube bleu · exploration'
+BLOCKS = 4
+BLOCK_STEPS = 130
+HOLD = 250
+SAMPLE = 10
+PARAM_COUNT = BLOCKS * 3
+
+
+DISPLACE_GOAL = 'move_blue_cube'
+DISPLACE_ID = 'instruction:deplacer-cube-bleu:v1'
+DISPLACE_NAME = 'Déplacer le cube bleu'
+MOVE_DISTANCE = .04
+OBJECTIVES = {GOAL: (ID, NAME), DISPLACE_GOAL: (DISPLACE_ID, DISPLACE_NAME)}
+
+
+def matches(lesson):
+    return spatial_goal.matches(lesson) or (lesson is not None and lesson.get('goal') in OBJECTIVES)
+
+
+def interpret(text):
+    kind, _ = resolve(text)
+    if kind != 'grasp':
+        raise ValueError('Une consigne de prise est attendue.')
+    return {'id': ID, 'goal': GOAL}
+
+
+def candidate(rng, best, goal=GOAL):
+    # Every block uses the same prior. Nothing assigns a role to a given block.
+    def draw(index):
+        if index % 3 == 2:
+            return rng.choice([-1., 1., rng.uniform(-1, 1)])
+        return rng.uniform(-1, 1)
+
+    if best is None or rng.random() < .18:
+        if goal == spatial_goal.GOAL and rng.random() < .80:
+            # Try tabletop sweeps in either direction under every comparison criterion.
+            side = rng.choice((-1, 1))
+            sweep = []
+            for reach, elevation in [(side*rng.uniform(.18,.34), rng.uniform(-.1,1)),
+                                     (side*rng.uniform(.18,.34), rng.uniform(-1,-.4)),
+                                     (-side*rng.uniform(.65,1), rng.uniform(-1,-.3)),
+                                     (-side*rng.uniform(.8,1), rng.uniform(-1,.4))]:
+                sweep.extend((reach, elevation, rng.uniform(-1,1)))
+            return sweep
+        return [draw(i) for i in range(PARAM_COUNT)]
+    proposal = best[1].copy()
+    if rng.random() < .25:
+        src, dst = rng.sample(range(BLOCKS), 2)
+        proposal[dst*3:dst*3+3] = proposal[src*3:src*3+3]
+    for i in rng.sample(range(PARAM_COUNT), rng.randint(1, 5)):
+        proposal[i] = draw(i) if rng.random() < .45 else float(np.clip(
+            proposal[i] + rng.gauss(0, .28), -1, 1))
+    return proposal
+
+
+def command_path(model, rig, data, params, visual_target, goal=GOAL):
+    # Generic tabletop workspace, expressed relative to the selected object.
+    # The motor layer handles IK and keeps the wrist pointing down.
+    radial = rig.xy(visual_target) - [.0388353, 0]
+    distance = np.linalg.norm(radial) + .0388353
+    previous = data.ctrl[rig.a].copy()
+    steps = BLOCKS * BLOCK_STEPS
+    commands = np.broadcast_to(data.ctrl, (steps + HOLD, model.nu)).copy()
+    blend = np.minimum(1, np.arange(1, BLOCK_STEPS + 1) / 85.)[:, None]
+    for index, (reach, elevation, grip) in enumerate(np.reshape(params, (BLOCKS, 3))):
+        target = previous.copy()
+        target[0] = -np.arctan2(radial[1], radial[0])
+        # Finer resolution near the table, with a continuous range up to 10 cm.
+        z = .012 + .093 * ((elevation + 1) / 2) ** 2
+        radial_offset = .038 * reach
+        if goal == spatial_goal.GOAL:
+            radial_offset = reach * (.65 * distance if reach < 0 else .10)
+        target = rig.solve(target, distance + radial_offset, z, np.pi / 2)
+        target[5] = -.14 + (grip + 1) * .68
+        start = index * BLOCK_STEPS
+        commands[start:start + BLOCK_STEPS, rig.a] = previous + (target - previous) * blend
+        previous = target
+    commands[steps:, rig.a] = previous
+    return commands
+
+
+def evaluate_displacement(model, rig, paths, origin):
+    cube = model.geom('cube').id
+    table = model.geom('table').id
+    cube_joint = model.body('blue_cube').jntadr[0]
+    address = model.jnt_qposadr[cube_joint]
+    arm_root = model.body_rootid[model.body(rig.prefix+'base').id]
+    arm_geoms = set(np.flatnonzero(model.body_rootid[model.geom_bodyid] == arm_root))
+    results = []
+    for path in paths:
+        touched = False
+        table_contacts = []
+        proximity = 0.
+        for qpos in path:
+            data = rig.probe
+            data.qpos[:] = qpos
+            mj.mj_fwdPosition(model, data)
+            neighbors = {b if a == cube else a for a,b in data.contact.geom if cube in (a,b)}
+            touched |= bool(neighbors & arm_geoms)
+            table_contacts.append(table in neighbors)
+            gap = np.linalg.norm(data.site_xpos[rig.site]-data.geom_xpos[cube])
+            proximity = max(proximity, np.exp(-gap/.04))
+        tail = path[-10:,address:address+2]
+        distance = float(np.min(np.linalg.norm(tail-origin,axis=1)))
+        settled = all(table_contacts[-10:]) and np.max(np.linalg.norm(tail-tail[-1],axis=1)) < .004
+        success = touched and settled and distance >= MOVE_DISTANCE
+        score = proximity*.1 + touched*(.4 + (1+.5*settled)*min(distance/MOVE_DISTANCE,1.))
+        results.append({'ok':bool(success),'score':round(float(score),6)})
+    return results
+
+
+def evaluate(model, rig, paths):
+    cube_geom = model.geom('cube').id
+    pads = [model.geom(rig.prefix + name).id for name in
+            ('gripper_pad', 'moving_jaw_so101_v1_pad')]
+    data = rig.probe
+    results = []
+    for path in paths:
+        peak_nearness = 0.
+        peak_grasp = 0.
+        held = []
+        for qpos in path:
+            data.qpos[:] = qpos
+            mj.mj_fwdPosition(model, data)
+            cube = data.geom_xpos[cube_geom]
+            distances = np.linalg.norm(data.geom_xpos[pads] - cube, axis=1)
+            nearness = np.exp(-max(distances) / .025)
+            peak_nearness = max(peak_nearness, nearness)
+            touching = set()
+            for a, b in data.contact.geom:
+                if a == cube_geom: touching.add(b)
+                elif b == cube_geom: touching.add(a)
+            count = sum(pad in touching for pad in pads)
+            height = float(np.clip((cube[2] - .014) / .065, 0, 1))
+            peak_grasp = max(peak_grasp, .24 * count + nearness + (height if count == 2 else 0))
+            held.append(count == 2 and cube[2] >= .044)
+        tail = held[-HOLD // SAMPLE:]
+        score = peak_nearness + peak_grasp + 2 * np.mean(tail)
+        results.append({'ok': bool(all(tail)), 'score': round(float(score), 6)})
+    return results
