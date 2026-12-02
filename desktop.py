@@ -20,6 +20,7 @@ from history_view import TrialBrowser
 from live_view import LiveView
 from metal_screen import MetalScreen
 from previews import thumbnail
+from display_renderer import DisplayRenderer
 from theme import STYLE,apply_theme
 
 def button(text,callback):
@@ -53,14 +54,28 @@ class View(QLabel):
             self.orbit.elevation=np.clip(self.orbit.elevation+delta.y()*.36,-85,0)
     def wheelEvent(self,e):
         if self.orbit:self.orbit.distance=float(np.clip(self.orbit.distance*1.12**(-e.angleDelta().y()/120),.12,3))
+    def pixel_bounds(self):
+        rect=self.contentsRect()
+        ratio=self.devicePixelRatioF()
+        return QSize(max(1,round(rect.width()*ratio)),max(1,round(rect.height()*ratio)))
+
+    def render_size(self,aspect):
+        size=aspect.scaled(self.pixel_bounds(),Qt.KeepAspectRatio)
+        if max(size.width(),size.height())>4096:size.scale(4096,4096,Qt.KeepAspectRatio)
+        return size.expandedTo(QSize(1,1))
+
     def picture(self,a):
-        h,w=a.shape[:2];im=QImage(a.data,w,h,a.strides[0],QImage.Format_RGB888).copy()
-        self.source=QPixmap.fromImage(im)
+        h,w=a.shape[:2]
+        image=QImage(a.data,w,h,a.strides[0],QImage.Format_RGB888)
+        self.source=QPixmap.fromImage(image.copy())
         self.fit_picture()
 
     def fit_picture(self):
-        if self.source is not None and not self.size().isEmpty():
-            self.setPixmap(self.source.scaled(self.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        if self.source is None:return
+        target=self.source.size().scaled(self.pixel_bounds(),Qt.KeepAspectRatio)
+        pix=self.source.scaled(target,Qt.IgnoreAspectRatio,Qt.SmoothTransformation)
+        pix.setDevicePixelRatio(self.devicePixelRatioF())
+        self.setPixmap(pix)
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
@@ -359,7 +374,7 @@ class App(QWidget):
             if key=='empty':
                 model=mj.MjModel.from_xml_string('<mujoco><visual><rgba haze=".08 .10 .12 1"/></visual><worldbody><light pos="0 0 2"/><geom type="plane" size="1 1 .01" rgba=".2 .24 .28 1"/></worldbody></mujoco>')
             else:model=self.custom_models[key] if key in self.custom_models else load(key)
-            renderer=mj.Renderer(model,height=min(400,model.vis.global_.offheight),width=min(640,model.vis.global_.offwidth))
+            renderer=DisplayRenderer(model)
         except Exception as e:
             QMessageBox.warning(self,'Scène illisible',str(e));self.scenes.blockSignals(True);self.scenes.setCurrentIndex(self.scenes.findData(getattr(self,'key','solo')));self.scenes.blockSignals(False);return
         if self.live:self.live.close()
@@ -418,7 +433,7 @@ class App(QWidget):
         up=left.up
         side=np.cross(forward,up)
         scale=(left.frustum_top-left.frustum_bottom)/left.frustum_near
-        ray=forward + up*((.5-y)*scale) + side*((x-.5)*scale*self.live.width/self.live.height)
+        ray=forward + up*((.5-y)*scale) + side*((x-.5)*scale*self.exterior.source.width()/self.exterior.source.height())
         if ray[2]<-.001:
             point=origin-origin[2]*ray/ray[2]
             radial=self.rig.xy(point)-[.0388353,0]
@@ -483,7 +498,9 @@ class App(QWidget):
             self.timer.stop();self.state.setText('Simulation interrompue · '+str(e))
     def render_scene(self):
         for view,cam in [(self.exterior,self.cam),(self.wrist,self.rig.camera if self.rig else None)]:
-            if cam is not None:self.live.update_scene(self.d,camera=cam);view.picture(self.live.render())
+            if cam is not None and view.isVisible():
+                self.live.update_scene(self.d,camera=cam)
+                view.picture(self.live.render(view.render_size(QSize(640,400))))
     def pair(self):
         try:link=self.manager.serve(self.tmp.name)
         except Exception as e:QMessageBox.warning(self,'Réseau indisponible',str(e));return

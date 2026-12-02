@@ -1,4 +1,6 @@
 """Render live MuJoCo states published by the machines assigned to the run."""
+from PySide6.QtCore import QSize
+from display_renderer import DisplayRenderer
 from PySide6.QtWidgets import (QWidget, QLabel, QPushButton, QComboBox, QVBoxLayout,
                                QHBoxLayout, QGridLayout, QSizePolicy)
 import numpy as np
@@ -81,7 +83,7 @@ class LiveView(QWidget):
         self.base_name = ('b_' if run['second'] else '') + 'base'
         self.data = mj.MjData(self.model)
         self.close_renderer()
-        self.renderer = mj.Renderer(self.model, height=300, width=448)
+        self.renderer = DisplayRenderer(self.model)
         lesson = run['lesson'] or {}
         self.ball = ball_grasp.matches(lesson)
         self.comparison = lesson.get('objective')
@@ -130,14 +132,15 @@ class LiveView(QWidget):
         report = '   ·   '.join(filter(None,[self.reading, next((f.get('adjustment') for f,_ in rows if f.get('adjustment')), '')]))
         self.visual_report.setText(report)
         self.visual_report.setVisible(bool(report))
-        key = (busy, self.limit, tuple((f['job'], f['step'], f['stage'], tuple(f['results']), i) for f,i in rows),
-               self.view_mode.currentIndex(), self.camera.azimuth, self.camera.elevation, self.camera.distance, self.size())
-        if self.last == key:
-            return
-        self.last = key
         for index, (box, _, _) in enumerate(self.tiles):
             box.setVisible(index < len(rows))
         self.grid.activate()
+        sizes = [tile[2].render_size(QSize(448,300)) for tile in self.tiles[:len(rows)]]
+        key = (busy, self.limit, tuple((f['job'], f['step'], f['stage'], tuple(f['results']), i) for f,i in rows),
+               self.view_mode.currentIndex(), self.camera.azimuth, self.camera.elevation, self.camera.distance, self.size(), self.devicePixelRatioF(), sizes)
+        if self.last == key:
+            return
+        self.last = key
         for index, (_, label, view) in enumerate(self.tiles[:len(rows)]):
             frame, i = rows[index]
             stage = frame['stage']
@@ -158,4 +161,4 @@ class LiveView(QWidget):
                     verdict += ' · ' + spatial_goal.format_distance(distance)
             label.setText(f"Essai {frame['first']+i}   ·   {verdict}")
             self.renderer.update_scene(self.data,camera=self.wrist_camera if self.view_mode.currentIndex()==1 else self.camera)
-            view.picture(self.renderer.render())
+            view.picture(self.renderer.render(sizes[index]))

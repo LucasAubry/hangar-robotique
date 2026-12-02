@@ -8,6 +8,7 @@
 !/ball_grasp.py
 !/cluster.py
 !/desktop.py
+!/display_renderer.py
 !/free_grasp.py
 !/history_view.py
 !/instructions.py
