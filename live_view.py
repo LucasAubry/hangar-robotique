@@ -172,6 +172,7 @@ class LiveView(QWidget):
             if not r or self.session != r['session']:
                 return
             busy, count, wins, limit = (r[k] for k in ('active','completed','wins','limit'))
+            running = sum(len(job['params']) for job in r['leases'].values())
             error = r['error']
             result_summary = spatial_goal.summary(r)
             names = {p: manager.peers.get(p, {}).get('name', p) for p in r['allowed']}
@@ -185,12 +186,15 @@ class LiveView(QWidget):
                         key=lambda f: (not (busy and f.get('review')), f['first']))
         rows = [(f,i) for f in frames for i in range(len(f['positions']))]
         # Prioritize the pending verdict, then current trials over finished batches.
-        rows.sort(key=lambda t: (not (busy and t[0].get('review')), bool(t[0]['results'])))
+        rows.sort(key=lambda t: (not (busy and t[0].get('review')), bool(t[0]['results']),
+                                 -t[0]['first'] if t[0]['results'] else t[0]['first']))
         if self.focus_id is not None:
             # Search all current frames: sorting or shrinking the grid must never
             # replace the selected attempt with a different one in the same slot.
             focused = [(f,i) for f,i in rows if (f['job'],i)==self.focus_id]
-            if focused:rows = focused
+            superseded=focused and focused[0][0]['results'] and any(
+                f['first']>focused[0][0]['first'] for f,i in rows)
+            if focused and not superseded:rows=focused
             else:self.leave_focus()
         rows = rows[:self.limit]
         self.visible_ids = [(f['job'],i) for f,i in rows]
@@ -198,7 +202,8 @@ class LiveView(QWidget):
         self.review.setVisible(bool(self.pending))
         if self.pending:
             self.review_label.setText(f"Vérifier la prise de l’essai {self.pending['first']}")
-        self.status.setText(error or f"{'En cours' if busy else 'Série terminée'}   ·   {count} / {limit} essais   ·   {result_summary}{self.constraint}")
+        activity = f'{running} en cours' if busy else 'Série terminée'
+        self.status.setText(error or f"{activity}   ·   {count} / {limit} essais   ·   {result_summary}{self.constraint}")
         report = '   ·   '.join(filter(None,[self.reading, next((f.get('adjustment') for f,_ in rows if f.get('adjustment')), '')]))
         self.visual_report.setText(report)
         self.visual_report.setVisible(bool(report))

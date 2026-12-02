@@ -2,6 +2,8 @@ import Foundation
 import FoundationModels
 
 struct Request: Decodable {
+    let notes: String?
+    let notesOnly: Bool?
     let text: String
     let images: [String]
     let cubes: [String]
@@ -49,6 +51,45 @@ struct Langage {
                 throw NSError(domain: "Atelier", code: 1, userInfo: [NSLocalizedDescriptionKey:"Active Apple Intelligence sur un Mac compatible avec le modèle visuel local."])
             }
             let options = GenerationOptions(samplingMode: .greedy)
+            var adjustments = [String:String]()
+            if let notes = input.notes, !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let settings = [
+                    "ouvrir davantage la pince pendant l’approche": ("opening","wide"),
+                    "resserrer davantage les doigts pendant la prise": ("closing","tight"),
+                    "serrer moins fort pendant la prise": ("closing","loose"),
+                    "ralentir les mouvements de manipulation": ("speed","slow"),
+                    "chercher en priorité à gauche du robot": ("search","left"),
+                    "chercher en priorité à droite du robot": ("search","right"),
+                    "chercher en priorité devant le robot": ("search","front")
+                ]
+                let unknown = "autre indication ou indication incompatible"
+                let schema = try GenerationSchema(root: Schema(name: "Indication", properties: [
+                    .init(name:"setting", description:"Le réglage explicitement demandé dans cette indication.", schema:Schema(name:"Choix",anyOf:settings.keys.sorted()+[unknown]))
+                ]), dependencies:[])
+                let tutor = LanguageModelSession(model:model,instructions:"""
+                Traduis chaque indication de l’utilisateur en un seul réglage explicitement demandé. N’invente pas de réglage implicite ni d’étape logique. Une indication sur la position de la cible détermine le côté à explorer en premier. Si elle demande une capacité absente, une valeur numérique précise ou une autre tâche, choisis « autre indication ou indication incompatible ».
+                """)
+                let segments = notes.replacingOccurrences(of:#"(?i)\s+(?:et puis|et|puis)\s+|[;,.!\n]+"#,with:"\n",options:.regularExpression)
+                    .split(separator:"\n").map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
+                guard !segments.isEmpty && segments.count<=12 else {
+                    throw NSError(domain:"Atelier",code:2,userInfo:[NSLocalizedDescriptionKey:"Donne entre une et douze indications courtes."])
+                }
+                for segment in segments {
+                    let result = try await tutor.respond(to:"Indication à traduire : «"+segment+"»", schema:schema, options:options)
+                    let reading = try JSONDecoder().decode([String:String].self,from:Data(result.content.jsonString.utf8))
+                    guard let (axis,value)=settings[reading["setting"] ?? ""] else {
+                        throw NSError(domain:"Atelier",code:2,userInfo:[NSLocalizedDescriptionKey:"Indication non applicable : «"+segment+"». Les réglages disponibles concernent la recherche, la vitesse, l’ouverture et le serrage."])
+                    }
+                    if let prior=adjustments[axis], prior != value {
+                        throw NSError(domain:"Atelier",code:2,userInfo:[NSLocalizedDescriptionKey:"Deux indications demandent des réglages opposés."])
+                    }
+                    adjustments[axis]=value
+                }
+            }
+            if input.notesOnly == true {
+                FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:["adjustments":adjustments]))
+                return
+            }
             // Confirmed cubes come from multi-view RGB geometry. Each additional
             // crop represents one tracked tabletop feature, independently of the request.
             var entries = input.cubes
@@ -187,6 +228,7 @@ struct Langage {
             decision["avoid"] = objects[decision["avoid"] as? String ?? ""] ?? "none"
             decision["lesson"] = decision["lesson"] ?? ""
             decision["clarification"] = decision["clarification"] ?? ""
+            decision["adjustments"] = adjustments
             decision["observation"] = observation
             FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: decision))
         } catch {

@@ -42,9 +42,11 @@ def freeze(layout):
 
 
 def movable(model,i):
-    joint=int(model.body_jntadr[i])
-    return (model.body_parentid[i]==0 and model.body_jntnum[i]==1 and model.jnt_type[joint]==mj.mjtJoint.mjJNT_FREE
-            and model.body_geomnum[i]==1 and model.body(i).name and model.body_rootid.tolist().count(i)==1)
+    if i<=0 or model.body_parentid[i]!=0 or not model.body(i).name:return False
+    # Moving a named root translates its complete assembly, including its joints.
+    start=int(model.body_geomadr[i])
+    return not any(model.geom_type[g]==mj.mjtGeom.mjGEOM_PLANE
+                   for g in range(start,start+int(model.body_geomnum[i])))
 
 
 @lru_cache(maxsize=6)

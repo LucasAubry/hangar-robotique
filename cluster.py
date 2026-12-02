@@ -7,10 +7,14 @@ import hashlib, json, math, os, random, secrets, socket, ssl, threading, time
 from pathlib import Path
 from physics import VERSION, SCENES
 from scene_objects import freeze
+import coaching
 import lessons
 import spatial_goal
 import free_grasp
 import ball_grasp
+
+MAX_PARALLEL = 16
+
 
 class Coordinator:
     def __init__(self,history=None):
@@ -20,14 +24,15 @@ class Coordinator:
         self.key=secrets.token_urlsafe(24)
         self.rng=random.Random()
 
-    def start(self,scene,second,allowed,limit,until,lesson=None,live=False,seed=None,views=2,request="",action=None,item=None,layout=None):
+    def start(self,scene,second,allowed,limit,until,lesson=None,live=False,seed=None,views=2,request="",action=None,item=None,layout=None,parallel=4,notes='',adjustments=None):
+        adjustments=coaching.validate(adjustments)
         additions,_=freeze(layout)
         nq={'solo':13,'duo':19,'mixed':14,'objects':20}[scene]+7*len(additions)
         lessons.validate(lesson)
         with self.lock:
             if not allowed:raise ValueError('Sélectionne une machine de calcul.')
             if self.run and self.run['active']:raise ValueError('Une série est déjà en cours.')
-            run=dict(layout=layout or {},nq=nq,active=True,action=action,session=secrets.token_hex(8),scene=scene,second=second,allowed=set(allowed),limit=limit,until=until and not spatial_goal.matches(lesson),best_trial=None,
+            run=dict(notes=notes,adjustments=adjustments,parallel=max(1,min(MAX_PARALLEL,int(parallel))),layout=layout or {},nq=nq,active=True,action=action,session=secrets.token_hex(8),scene=scene,second=second,allowed=set(allowed),limit=limit,until=until and not spatial_goal.matches(lesson),best_trial=None,
                           lesson=lesson,live=live,views=max(1,min(4,int(views))),request=request,frames={},display_id=0,correction=None,seed=seed,started=time.monotonic(),participated=set(),completed=0,issued=0,wins=0,best=None,best_ok=False,leases={},retry=deque(),counts={},error='',last_batch=None)
 
             if self.history and action:self.history.start(run,action,item)
@@ -44,13 +49,13 @@ class Coordinator:
             if not r or not r['active'] or peer not in r['allowed']:return {}
             if type(lane) is not int or not 0 <= lane < 4:raise ValueError('Canal machine invalide')
             slot=(peer,lane) if lane else peer
-            if lane and not (r['live'] and ball_grasp.matches(r['lesson']) and lane < r['views']):return {}
+            if lane and 'CUDA' in backend and not ball_grasp.matches(r['lesson']):return {}
             if lane and peer not in r['participated']:return {}
             reviewing = any('review' in lease for lease in r['leases'].values())
             for key,lease in list(r['leases'].items()):
                 if 'review' in lease:continue
                 if lease['slot']==slot and active_job==key:lease['expiry']=now+30
-                elif lease['expiry']<now or (lease['slot']==slot and claim and active_job!=key):
+                elif (lease['peer']!='local' and lease['expiry']<now) or (lease['slot']==slot and claim and active_job!=key):
                     r['retry'].append(lease['params']);del r['leases'][key]
             last=r['frames'].get(slot,{})
             if now<last.get('pause_until',0):return {}
@@ -61,10 +66,19 @@ class Coordinator:
             if r['until'] and r['wins'] and peer in r['participated']:
                 if not r['leases'] and (not waiting or now-r['started']>=4):r['active']=False
                 return {}
-            if r['retry']:params=r['retry'].popleft()
+            # Count individual worlds across every machine and lane. Reducing the
+            # limit lets outstanding trials finish before granting more work.
+            available=r['parallel']-sum(len(lease['params']) for lease in r['leases'].values())
+            if available<=0:return {}
+            capacity=min(available,8 if 'CUDA' in backend else 4)
+            if ball_grasp.matches(r['lesson']):capacity=1
+            if waiting and now-r['started']<4:
+                capacity=min(capacity,max(1,available-len(waiting-{peer})))
+            if r['retry']:
+                pending=r['retry'].popleft()
+                params=pending[:capacity]
+                if len(pending)>capacity:r['retry'].appendleft(pending[capacity:])
             else:
-                capacity=r['views'] if r['live'] else (8 if 'CUDA' in backend else 4)
-                if ball_grasp.matches(r['lesson']):capacity=1
                 size=min(capacity,r['limit']-r['issued'])
                 if waiting and now-r['started']<4:
                     size=min(size,max(1,r['limit']-r['issued']-len(waiting-{peer})))
@@ -92,7 +106,7 @@ class Coordinator:
                     r.update(active=False,error='Historique indisponible · '+str(error));return {}
             r['leases'][job]=dict(peer=peer,slot=slot,params=params,expiry=now+30,first=first)
             r['display_id']+=len(params)
-            return dict(version=VERSION,layout=r['layout'],id=job,params=params,scene=r['scene'],second=r['second'],lesson=r['lesson'],live=r['live'],record=bool(self.history and r['action'] and not r['live']))
+            return dict(version=VERSION,adjustments=r['adjustments'],layout=r['layout'],id=job,params=params,scene=r['scene'],second=r['second'],lesson=r['lesson'],live=r['live'],record=bool(self.history and r['action'] and not r['live']))
 
     def frame(self,peer,job,step,total,positions,stage=''):
         with self.lock:

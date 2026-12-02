@@ -8,14 +8,15 @@ import numpy as np
 import mujoco as mj
 from PySide6.QtCore import Qt,QTimer,QPoint,QSize,QStandardPaths,Signal,QProcess
 from PySide6.QtGui import QImage,QPixmap
-from PySide6.QtWidgets import (QApplication,QMenu,QWidget,QLabel,QLineEdit,QPushButton,QComboBox,QVBoxLayout,QHBoxLayout,QGridLayout,QStackedWidget,QDialog,QCheckBox,QSpinBox,QFileDialog,QInputDialog,QMessageBox,QFrame,QSizePolicy,QListWidget,QListWidgetItem)
+from PySide6.QtWidgets import (QApplication,QPlainTextEdit,QMenu,QWidget,QLabel,QLineEdit,QPushButton,QComboBox,QVBoxLayout,QHBoxLayout,QGridLayout,QStackedWidget,QDialog,QCheckBox,QSpinBox,QFileDialog,QInputDialog,QMessageBox,QFrame,QSizePolicy,QListWidget,QListWidgetItem)
 from physics import SCENES,Rig,HOME,load,reset,prepare,cpu_batch,ASSETS,place_cube,scene_model
 import scene_objects
+import coaching
 import free_grasp
 import spatial_goal
 import ball_grasp
 from wrist_vision import survey
-from cluster import Coordinator
+from cluster import Coordinator,MAX_PARALLEL
 from lesson_store import LessonStore
 from trial_history import History,action_key,result_text,BUILTIN_NAME
 from history_view import TrialBrowser
@@ -35,23 +36,28 @@ def title(text):
     l=QLabel(text);l.setObjectName('heading');return l
 
 class View(QLabel):
-    table_clicked=Signal(float,float)
+    pointer=Signal(str,float,float)
     def __init__(self,orbit=None):
         super().__init__();self.orbit=orbit;self.placing=False;self.source=None
         self.setMinimumSize(120,115);self.setAlignment(Qt.AlignCenter)
         self.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Expanding)
         self.setStyleSheet('background:#10151a;border:1px solid #36424d;border-radius:2px')
+    def send_pointer(self,phase,pos):
+        pix=self.pixmap()
+        if pix is None or pix.isNull():return
+        size=pix.deviceIndependentSize()
+        x=(pos.x()-(self.width()-size.width())/2)/size.width()
+        y=(pos.y()-(self.height()-size.height())/2)/size.height()
+        self.pointer.emit(phase,x,y)
     def mousePressEvent(self,e):
         self.prev=e.position()
-        if self.placing and e.button()==Qt.LeftButton:
-            pix=self.pixmap()
-            if pix is None or pix.isNull():return
-            size=pix.deviceIndependentSize()
-            x=(e.position().x()-(self.width()-size.width())/2)/size.width()
-            y=(e.position().y()-(self.height()-size.height())/2)/size.height()
-            if 0<=x<=1 and 0<=y<=1:self.table_clicked.emit(x,y)
+        if self.placing and e.button()==Qt.LeftButton:self.send_pointer('press',e.position())
+    def mouseReleaseEvent(self,e):
+        if self.placing and e.button()==Qt.LeftButton:self.send_pointer('release',e.position())
     def mouseMoveEvent(self,e):
-        if not self.placing and self.orbit and e.buttons()&Qt.LeftButton:
+        if self.placing and e.buttons()&Qt.LeftButton:
+            self.send_pointer('drag',e.position())
+        elif self.orbit and e.buttons()&(Qt.RightButton if self.placing else Qt.LeftButton):
             delta=e.position()-self.prev;self.prev=e.position();self.orbit.azimuth-=delta.x()*.45
             self.orbit.elevation=np.clip(self.orbit.elevation+delta.y()*.36,-85,0)
     def wheelEvent(self,e):
@@ -96,6 +102,8 @@ class App(QWidget):
         self.summary_version=None
         self.trace_play=None
         self.replay_source=None
+        self.replay_room=None
+        self.pending_launch=None
         self.reader=None
         self.read_timeout=QTimer(self)
         self.read_timeout.setSingleShot(True)
@@ -140,6 +148,9 @@ class App(QWidget):
         self.bots.setIconSize(QSize(58,38))
         head.addWidget(self.scenes)
         head.addWidget(self.bots)
+        self.edit_scene=QPushButton('Modifier la scène')
+        self.edit_scene.setCheckable(True)
+        head.addWidget(self.edit_scene)
         self.tools_button=QPushButton('Outils')
         self.tools_button.setCheckable(True)
         head.addWidget(self.tools_button)
@@ -166,11 +177,17 @@ class App(QWidget):
         self.limit_label=QLabel('Maximum d’essais')
         bar.addWidget(self.limit_label)
         bar.addWidget(self.maximum)
+        self.parallel=QSpinBox()
+        self.parallel.setRange(1,MAX_PARALLEL)
+        self.parallel.setValue(4)
+        self.parallel.setAccessibleName('Essais simultanés')
+        bar.addWidget(QLabel('Essais simultanés'))
+        bar.addWidget(self.parallel)
         self.views=QSpinBox()
         self.views.setRange(1,4)
         self.views.setValue(2)
         self.views.setAccessibleName('Simulations visibles')
-        bar.addWidget(QLabel('Simulations visibles'))
+        bar.addWidget(QLabel('Vues en direct'))
         bar.addWidget(self.views)
         command.addLayout(bar)
         self.instruction=QLineEdit()
@@ -193,6 +210,13 @@ class App(QWidget):
         line.addWidget(self.end)
         line.addWidget(self.replay)
         command.addLayout(line)
+        self.notes=QPlainTextEdit()
+        self.notes.setAccessibleName('Indications pour le robot')
+        self.notes.setPlaceholderText('Indications pour le robot (facultatif)')
+        self.notes.setFixedHeight(58)
+        self.notes.setTabChangesFocus(True)
+        command.addWidget(self.notes)
+        self.execute_here=button('Exécuter ici',lambda:self.start_series(single=True))
         self.details=QWidget()
         self.details.setObjectName('details')
         details_layout=QHBoxLayout(self.details)
@@ -200,6 +224,7 @@ class App(QWidget):
         self.record_label=QLabel()
         self.record_label.setWordWrap(True)
         details_layout.addWidget(self.record_label,1)
+        details_layout.addWidget(self.execute_here)
         self.history_button=button('Historique',self.browse_history)
         self.delete_button=button('Supprimer…',self.delete_action)
         details_layout.addWidget(self.history_button)
@@ -224,7 +249,7 @@ class App(QWidget):
             views.addWidget(panel,weight)
             if view==self.wrist:self.wrist_panel=panel
         layout.addLayout(views,1)
-        self.exterior.table_clicked.connect(self.place_on_table)
+        self.exterior.pointer.connect(self.edit_pointer)
         self.tabs.addWidget(scene)
         self.direct=LiveView(View,self.cam,self.manager.confirm_ball)
         self.tabs.addWidget(self.direct)
@@ -237,7 +262,10 @@ class App(QWidget):
         self.pending_kind=None
         self.object_picker=QComboBox()
         self.object_picker.setAccessibleName('Objet à déplacer')
-        self.placement=button('Déplacer',self.toggle_placement)
+        self.drag_origin=None
+        self.preview_delta=None
+        self.press_xy=None
+        self.object_picker.setPlaceholderText('Sélectionner un élément')
         self.add_object=QPushButton('Ajouter un objet')
         self.object_menu=QMenu(self.add_object)
         self.add_object.setMenu(self.object_menu)
@@ -250,12 +278,18 @@ class App(QWidget):
         self.remove_object=self.object_menu.addAction('Retirer l’objet sélectionné')
         self.remove_object.triggered.connect(self.remove_selected_object)
         self.object_menu.aboutToShow.connect(self.update_object_menu)
-        self.placement.setCheckable(True)
         self.new_action=button('Nouvelle action…',self.new_lesson)
         self.example_button=button('Prise fournie',self.select_example)
         self.example_button.setVisible(bool(self.packs))
         tools.addLayout(row(self.importer,self.reset_button,self.new_action,self.example_button))
-        tools.addLayout(row(self.object_picker,self.placement,self.add_object))
+        self.edit_bar=QWidget()
+        controls=row(self.object_picker,self.add_object)
+        controls.setContentsMargins(0,0,0,0)
+        self.edit_bar.setLayout(controls)
+        layout.insertWidget(0,self.edit_bar)
+        self.edit_bar.hide()
+        self.edit_scene.toggled.connect(self.toggle_editor)
+        self.object_picker.activated.connect(self.select_for_placement)
         self.manual=QWidget()
         pad=QGridLayout(self.manual)
         pad.setContentsMargins(0,0,0,0)
@@ -309,6 +343,7 @@ class App(QWidget):
         v.addWidget(self.count)
         v.addWidget(self.breakdown)
         self.views.valueChanged.connect(self.change_views)
+        self.parallel.valueChanged.connect(self.change_parallel)
         self.reload_sidebar()
         self.action_list.currentItemChanged.connect(
             lambda item,_:self.select_action(item.data(Qt.UserRole)) if item else None)
@@ -320,6 +355,37 @@ class App(QWidget):
             threading.Thread(target=self.local_loop,args=(lane,),daemon=True).start()
         self.refresh()
 
+    def change_parallel(self,value):
+        with self.manager.lock:
+            if self.manager.run:self.manager.run['parallel']=value
+
+    def toggle_editor(self,opened):
+        self.edit_bar.setVisible(opened)
+        self.exterior.placing=opened
+        self.exterior.setCursor(Qt.CrossCursor if opened else Qt.ArrowCursor)
+        self.edit_scene.setText('Terminer la modification' if opened else 'Modifier la scène')
+        self.clear_gesture()
+        if opened:
+            self.tools_button.setChecked(False)
+            self.stop_archive()
+            self.tabs.setCurrentIndex(0)
+            self.object_picker.setCurrentIndex(-1)
+            self.state.setProperty('series',None)
+            self.state.setText('Clique sur un élément puis sur la table, ou fais-le glisser.')
+        else:self.state.clear()
+
+    def select_for_placement(self,_):
+        self.clear_gesture()
+        self.place_selected=True
+        self.state.setText(self.object_picker.currentText()+' · Clique sur la table.')
+
+    def clear_gesture(self):
+        self.place_selected=False
+        self.pending_kind=None
+        self.drag_origin=None
+        self.preview_delta=None
+        self.press_xy=None
+
     def change_views(self,value):
         self.direct.limit=value
         with self.manager.lock:
@@ -329,14 +395,15 @@ class App(QWidget):
     def toggle_tools(self,opened):
         self.toolbox.setVisible(opened)
         if opened:
+            self.edit_scene.setChecked(False)
             self.stop_archive();self.tabs.setCurrentIndex(0)
-        else:self.toggle_placement(False)
         self.refresh()
 
     def switch_stage(self):
         if self.tabs.currentWidget()==self.direct:self.tabs.setCurrentIndex(0)
         else:
             self.tools_button.setChecked(False)
+            self.edit_scene.setChecked(False)
             self.tabs.setCurrentWidget(self.direct)
         self.refresh()
 
@@ -392,6 +459,7 @@ class App(QWidget):
         return scene_objects.compile_scene('' if key=='empty' else key,*edits)
 
     def change(self,*_,layout=None):
+        self.clear_gesture()
         self.tabs.setCurrentIndex(0)
         key=self.scenes.currentData()
         try:
@@ -419,7 +487,7 @@ class App(QWidget):
         self.reload_objects()
         self.restart();self.select_bot()
     def select_bot(self,*_):
-        self.toggle_placement(False)
+        self.clear_gesture()
         self.play=None;bot=self.bots.currentData()
         self.rig=Rig(self.m,bot=='second') if self.key in self.packs and bot!='push' else None
         for cmd,b in self.actions.items():
@@ -441,7 +509,7 @@ class App(QWidget):
         else:self.scenes.setCurrentIndex(i)
     def reload_objects(self,selected=None):
         self.object_picker.clear()
-        labels={'blue_cube':'Cube bleu','ball':'Balle orange'}
+        labels={'blue_cube':'Cube bleu','ball':'Balle orange','base':'SO-101 gauche' if self.key=='duo' else 'SO-101','b_base':'SO-101 droit','push_base':'Pousseur'} if self.key in self.packs else {}
         counts={}
         for index,(kind,*_) in enumerate(self.layout_state.get('added',[])):
             counts[kind]=counts.get(kind,0)+1
@@ -485,19 +553,9 @@ class App(QWidget):
         self.state.setText('Objet retiré')
 
     def begin_add(self,kind):
-        self.toggle_placement(True)
+        self.clear_gesture()
         self.pending_kind=kind
         self.state.setText(f'{scene_objects.KINDS[kind][0]} · Clique sur la table pour l’ajouter.')
-
-    def toggle_placement(self,active):
-        self.pending_kind=None
-        self.placement.setChecked(active)
-        self.exterior.placing=active
-        self.exterior.setCursor(Qt.CrossCursor if active else Qt.ArrowCursor)
-        if active:
-            self.stop_archive()
-            self.state.setProperty('series',None)
-            self.state.setText('Clique sur la table dans la vue extérieure.')
 
     def edit_object(self,xy):
         layout=copy.deepcopy(self.layout_state)
@@ -522,10 +580,11 @@ class App(QWidget):
         data.qvel[:self.m.nv]=self.d.qvel
         data.ctrl[:]=self.d.ctrl
         joint=model.body(name).jntadr[0]
-        q=model.jnt_qposadr[joint]
-        v=model.jnt_dofadr[joint]
-        data.qpos[q:q+7]=model.qpos0[q:q+7]
-        data.qvel[v:v+6]=0
+        if joint>=0 and model.jnt_type[joint]==mj.mjtJoint.mjJNT_FREE:
+            q=model.jnt_qposadr[joint]
+            v=model.jnt_dofadr[joint]
+            data.qpos[q:q+7]=model.qpos0[q:q+7]
+            data.qvel[v:v+6]=0
         mj.mj_forward(model,data)
         renderer=DisplayRenderer(model)
         try:self.history.save_layout(self.key,layout)
@@ -537,13 +596,11 @@ class App(QWidget):
         self.m,self.d,self.live=model,data,renderer
         if self.rig:self.rig=Rig(model,self.bots.currentData()=='second')
         self.reload_objects(name)
-        self.toggle_placement(False)
+        self.clear_gesture()
         self.state.setText(self.object_picker.currentText()+' en place')
         self.refresh()
 
-    def place_on_table(self,x,y):
-        if not self.exterior.placing or self.exterior.source is None:return
-        self.live.update_scene(self.d,camera=self.cam)
+    def table_point(self,x,y):
         left,right=self.live.scene.camera
         origin=(left.pos+right.pos)*.5
         forward=left.forward
@@ -551,16 +608,51 @@ class App(QWidget):
         side=np.cross(forward,up)
         scale=(left.frustum_top-left.frustum_bottom)/left.frustum_near
         ray=forward + up*((.5-y)*scale) + side*((x-.5)*scale*self.exterior.source.width()/self.exterior.source.height())
-        if ray[2]<-.001:
-            point=origin-origin[2]*ray/ray[2]
-            try:self.edit_object(point[:2].tolist())
-            except (ValueError,RuntimeError,sqlite3.Error) as error:self.state.setText(str(error))
+        if ray[2]<-.001:return (origin-origin[2]*ray/ray[2])[:2]
+
+    def edit_pointer(self,phase,x,y):
+        if not self.edit_scene.isChecked() or self.exterior.source is None:return
+        if not (0<=x<=1 and 0<=y<=1):
+            if phase=='release':self.clear_gesture()
             return
-        self.state.setText('Clique sur la surface de la table.')
+        self.live.update_scene(self.d,camera=self.cam)
+        point=self.table_point(x,y)
+        if phase=='press':
+            self.preview_delta=None
+            self.drag_origin=None
+            self.press_xy=(x,y)
+            if self.pending_kind or self.place_selected:return
+            ids=np.full(3,-1,np.int32)
+            aspect=self.exterior.source.width()/self.exterior.source.height()
+            body=mj.mjv_select(self.m,self.d,self.live.options,aspect,x,1-y,self.live.scene,
+                               np.zeros(3),ids[:1],ids[1:2],ids[2:])
+            if body>0:
+                root=self.m.body(int(self.m.body_rootid[body])).name
+                index=self.object_picker.findData(root)
+                self.object_picker.setCurrentIndex(index)
+                if index>=0 and point is not None:self.drag_origin=point
+            return
+        if self.press_xy is None:return
+        if point is None:
+            if phase=='release':self.clear_gesture()
+            return
+        if self.drag_origin is not None:
+            start=np.array(self.press_xy)
+            pixels=(np.array([x,y])-start)*[self.exterior.width(),self.exterior.height()]
+            if np.linalg.norm(pixels)<QApplication.startDragDistance():
+                self.preview_delta=None
+                if phase=='release':self.clear_gesture()
+                return
+            self.preview_delta=point-self.drag_origin
+            point=self.d.body(self.object_picker.currentData()).xpos[:2]+self.preview_delta
+        if phase=='release':
+            try:self.edit_object(point.tolist())
+            except (ValueError,RuntimeError,sqlite3.Error) as error:self.state.setText(str(error))
+            finally:self.clear_gesture()
 
     def restart(self):
         self.stop_archive()
-        self.toggle_placement(False)
+        self.clear_gesture()
         self.play=None
         if self.key not in self.packs:mj.mj_resetData(self.m,self.d);mj.mj_forward(self.m,self.d)
         else:reset(self.m,self.d,self.key)
@@ -590,6 +682,8 @@ class App(QWidget):
             if self.tabs.currentWidget()==self.direct:
                 self.direct.display(self.manager);return
             if self.tabs.currentIndex()!=0 or self.reader is not None:return
+            if self.edit_scene.isChecked():
+                self.render_scene();return
             if self.trace_play:
                 steps,states,start=self.trace_play
                 step=steps[0]+(time.monotonic()-start)/self.m.opt.timestep
@@ -614,6 +708,12 @@ class App(QWidget):
         for view,cam in [(self.exterior,self.cam),(self.wrist,self.rig.camera if self.rig else None)]:
             if cam is not None and view.isVisible():
                 self.live.update_scene(self.d,camera=cam)
+                if view==self.exterior and self.edit_scene.isChecked() and self.object_picker.currentData():
+                    root=self.m.body(self.object_picker.currentData()).id
+                    for geom in self.live.scene.geoms[:self.live.scene.ngeom]:
+                        if geom.objtype==mj.mjtObj.mjOBJ_GEOM and self.m.body_rootid[self.m.geom_bodyid[geom.objid]]==root:
+                            geom.rgba[:3]=geom.rgba[:3]*.68+np.array([.32,.25,.04])
+                            if self.preview_delta is not None:geom.pos[:2]+=self.preview_delta
                 view.picture(self.live.render(view.render_size(QSize(640,400))))
     def pair(self):
         try:link=self.manager.serve(self.tmp.name)
@@ -635,7 +735,7 @@ class App(QWidget):
         if int(platform.mac_ver()[0].split('.')[0] or 0) < 27:
             self.state.setText('La compréhension visuelle locale demande macOS 27 et Apple Intelligence.')
             return
-        self.toggle_placement(False)
+        self.edit_scene.setChecked(False)
         self.play=None
         try:
             self.seen,picture,crops=survey(self.m,self.rig,self.d,include_crops=True)
@@ -653,6 +753,16 @@ class App(QWidget):
         except Exception as error:
             self.state.setText('Lecture de la caméra impossible · '+str(error))
             return
+        payload={'text':text,'images':image_paths,'cubes':['cube '+c for c,points in self.seen.items() for _ in points]+['balle ou boule']*len(self.balls),
+                 'lessons':[x['name'] for x in self.store.items.values() if not free_grasp.matches(x) and not ball_grasp.matches(x)]}
+        self.pending_launch=None
+        self.read_request(payload)
+
+    def read_request(self,payload):
+        notes=self.notes.toPlainText().strip()
+        if len(notes)>1500:
+            self.state.setText('Les indications sont limitées à 1 500 caractères.');return
+        payload['notes']=notes
         reader=QProcess(self)
         self.reader=reader
         reader.finished.connect(lambda code,status:self.read_finished(reader,code))
@@ -660,11 +770,9 @@ class App(QWidget):
         self.state.setText('Analyse des vues de la caméra et de la consigne…')
         self.refresh()
         reader.start(str(Path(__file__).with_name('AtelierLangage')),[])
-        payload={'text':text,'images':image_paths,'cubes':['cube '+c for c,points in self.seen.items() for _ in points]+['balle ou boule']*len(self.balls),
-                 'lessons':[x['name'] for x in self.store.items.values() if not free_grasp.matches(x) and not ball_grasp.matches(x)]}
         reader.write(json.dumps(payload).encode())
         reader.closeWriteChannel()
-        self.read_timeout.start(90000)
+        self.read_timeout.start(120000 if notes else 90000)
 
     def cancel_read(self):
         reader=self.reader
@@ -693,7 +801,12 @@ class App(QWidget):
                 message=bytes(reader.readAllStandardError()).decode(errors='replace').strip()
                 raise ValueError(message or 'Le modèle visuel local est indisponible.')
             plan=json.loads(bytes(reader.readAllStandardOutput()))
-            self.apply_plan(plan)
+            adjustments=coaching.validate(plan.get('adjustments'))
+            if self.pending_launch:
+                item,avoid,title,single=self.pending_launch
+                self.pending_launch=None
+                self.launch(item,self.watch.isChecked() or single,avoid,request=title,adjustments=adjustments,single=single)
+            else:self.apply_plan(plan)
         except (ValueError,TypeError,KeyError) as error:
             self.state.setText(str(error))
 
@@ -701,6 +814,8 @@ class App(QWidget):
         skill,target,avoid=plan['skill'],plan['target'],plan['avoid']
         observation=plan['observation'].strip()
         colors={'blue_cube':'bleu','red_cube':'rouge'}
+        if plan.get('adjustments') and skill not in ('grasp','displace','optimize','lesson','unsupported'):
+            raise ValueError('Ces indications s’appliquent aux essais d’entraînement.')
         if skill=='inspect':
             if target in colors:
                 color=colors[target]
@@ -742,7 +857,7 @@ class App(QWidget):
                 identifier,name=free_grasp.OBJECTIVES[goal]
                 item=self.store.items.get(identifier) or {'id':identifier,'goal':goal,'name':name,'learned':{}}
         else:raise ValueError('Ce mouvement demande une nouvelle compétence.')
-        if self.launch(item,self.watch.isChecked(),avoid=='red_cube',observation,self.instruction.text().strip()):
+        if self.launch(item,self.watch.isChecked(),avoid=='red_cube',observation,self.instruction.text().strip(),adjustments=plan.get('adjustments')):
             if ball_grasp.matches(item):return
             if item['id'] not in self.store.items:
                 self.store.items[item['id']]=item
@@ -751,14 +866,27 @@ class App(QWidget):
     def has_ball(self):
         return mj.mj_name2id(self.m,mj.mjtObj.mjOBJ_GEOM,'ball_surface')>=0
 
-    def start_series(self):
+    def start_series(self,checked=False,*,single=False):
         if self.selected is None:self.start_instruction();return
         title,item=self.history.action(self.selected)
-        if self.replay_source:
-            self.restore_action_scene(self.selected)
-        self.launch(item,self.watch.isChecked(),self.selected.endswith('/avoid-red'),request=title)
+        if self.replay_room:
+            key,bot=self.replay_room
+            self.show_layout(key,self.history.layout(key))
+            self.bots.setCurrentIndex(bot)
+            self.restart()
+        avoid=self.selected.endswith('/avoid-red')
+        notes=self.notes.toPlainText().strip()
+        context=self.history.context(self.selected)
+        saved=json.loads(context['coaching']) if context else {}
+        if notes and notes!=saved.get('notes'):
+            self.edit_scene.setChecked(False)
+            self.pending_launch=(item,avoid,title,single)
+            self.read_request(dict(text=title,images=[],cubes=[],lessons=[],notesOnly=True))
+            return
+        self.launch(item,self.watch.isChecked() or single,avoid,request=title,single=single,
+                    adjustments=saved.get('adjustments') if notes else None)
 
-    def launch(self,item,live,avoid_red=False,observation='',request=''):
+    def launch(self,item,live,avoid_red=False,observation='',request='',adjustments=None,single=False):
         if not self.rig:return
         enabled={key for key,box in self.peers.items() if box.isChecked() and box.isEnabled()}
         if self.mac.isChecked():enabled.add('local')
@@ -776,13 +904,33 @@ class App(QWidget):
         key=action_key(item,avoid_red)
         prior=self.history.best(key,self.key,self.rig.prefix=='b_')
         learned=item['learned'].get(slot,{}) if item and not avoid_red else {}
+        if prior is None and item and item.get('goal')==free_grasp.GOAL:prior=self.history.best(key)
         if avoid_red:seed=None
         if prior and (not seed or (prior['ok'],prior['score']) >= (learned.get('ok',False),learned.get('score',-float('inf')))):
             result=json.loads(prior['result'])
             seed=result.get('used') or json.loads(prior['params'])
+        if item and item.get('goal')==free_grasp.GOAL:
+            current_xy=self.rig.xy(self.d.body('blue_cube').xpos)
+            lesson['relative_xy']=current_xy.tolist()
+            transfer=self.history.transferable_grasp(key,current_xy,adjustments)
+            legacy_seed=seed if not prior and learned.get('ok') else None
+            seed=transfer or legacy_seed or free_grasp.grasp_proposal()
+        if item and item.get('poses') and (adjustments or {}).get('search'):
+            self.state.setText('Une leçon de poses ne recherche pas de cible. Choisis une consigne de prise pour guider la recherche.')
+            return False
+        layout=copy.deepcopy(self.layout_state)
+        for obj in ('blue_cube','ball'):
+            if mj.mj_name2id(self.m,mj.mjtObj.mjOBJ_BODY,obj)<0:continue
+            xy=self.d.body(obj).xpos[:2].tolist()
+            for index,entry in enumerate(layout.get('added',[])):
+                if scene_objects.added_name(entry[0],index)==obj:
+                    layout['added'][index]=[entry[0],*xy]
+                    break
+            else:layout.setdefault('moved',{})[obj]=xy
         try:
-            self.manager.start(self.key,self.rig.prefix=='b_',enabled,self.maximum.value(),(ball_grasp.matches(lesson) or self.until.isChecked()),lesson,live,seed,self.views.value(),request or (item['name'] if item else BUILTIN_NAME),key,item,layout=self.layout_state)
+            self.manager.start(self.key,self.rig.prefix=='b_',enabled,1 if single else self.maximum.value(),(ball_grasp.matches(lesson) or self.until.isChecked()),lesson,live,seed,self.views.value(),request or (item['name'] if item else BUILTIN_NAME),key,item,layout=layout,parallel=self.parallel.value(),notes=self.notes.toPlainText().strip(),adjustments=adjustments)
             self.stop_archive()
+            self.edit_scene.setChecked(False)
             self.selected=key
             self.reload_sidebar(key)
             self.summary_version=None
@@ -810,7 +958,7 @@ class App(QWidget):
                     current['leases'][job['id']]['params']=params
                 def frame(step,total,q,stage=''):
                     return self.manager.frame('local',job['id'],step,total,q.tolist(),stage)
-                results=cpu_batch(job['scene'],job['second'],params,job['lesson'],frame if job['live'] else None,record=job.get('record',False),layout=job.get('layout'))
+                results=cpu_batch(job['scene'],job['second'],params,job['lesson'],frame if job['live'] else None,record=job.get('record',False),layout=job.get('layout'),adjustments=job.get('adjustments'))
                 self.manager.finish('local',job['id'],results)
             except Exception as e:self.manager.finish('local',job['id'],[],str(e))
     def refresh(self):
@@ -841,8 +989,11 @@ class App(QWidget):
             self.manual.setEnabled(not reading)
             drafting=self.draft is not None
             editable=not (busy or drafting or reading)
-            self.object_picker.setEnabled(editable and self.object_picker.count()>0 and not self.exterior.placing)
-            self.placement.setEnabled(editable and (self.object_picker.count()>0 or self.exterior.placing))
+            self.notes.setReadOnly(not editable)
+            self.notes.setVisible(editable or bool(self.notes.toPlainText().strip()))
+            self.execute_here.setEnabled(editable and any_enabled and bool(self.rig))
+            self.edit_scene.setEnabled(editable)
+            self.object_picker.setEnabled(editable and self.object_picker.count()>0)
             self.add_object.setEnabled(editable)
             for w in [self.instruction,self.try_instruction]:w.setEnabled(bool(self.rig) and not busy and not drafting and not reading)
             self.new_action.setVisible(not drafting);self.new_action.setEnabled(bool(self.rig) and not busy and not reading)
@@ -898,11 +1049,15 @@ class App(QWidget):
     def stop_archive(self):
         self.trace_play=None
         self.replay_source=None
+        self.replay_room=None
         self.play=None
 
     def select_action(self,key):
+        self.edit_scene.setChecked(False)
         self.stop_archive()
         self.selected=key
+        context=self.history.context(key) if key else None
+        self.notes.setPlainText(json.loads(context['coaching']).get('notes','') if context else '')
         self.state.setProperty('series',None)
         self.tabs.setCurrentIndex(0)
         self.tools_button.setChecked(False)
@@ -937,16 +1092,13 @@ class App(QWidget):
         if context and context['scene'] not in self.packs:
             self.state.setText('Le modèle local de cette scène est requis.');return
         if context:
-            layout=self.history.layout(context['scene'])
-            self.show_layout(context['scene'],layout)
-            self.bots.setCurrentIndex(int(context['second']))
+            lesson=json.loads(context['lesson'])
+            # A visual skill can be tried in the room currently on screen.
+            keep_room=bool(self.rig) and (free_grasp.matches(lesson) or (ball_grasp.matches(lesson) and self.has_ball()))
+            room=self.key if keep_room else context['scene']
+            self.show_layout(room,self.history.layout(room))
+            if not keep_room:self.bots.setCurrentIndex(int(context['second']))
             self.restart()
-            lesson=(json.loads(context['lesson']) or {}) if not layout else {}
-            if 'placement' in lesson:place_cube(self.m,self.d,lesson['placement'])
-            if 'ball_xy' in lesson:
-                address=self.m.jnt_qposadr[self.m.body('ball').jntadr[0]]
-                self.d.qpos[address:address+2]=lesson['ball_xy']
-                mj.mj_forward(self.m,self.d)
         self.state.clear()
 
     def refresh_action(self,run,busy,reading,drafting):
@@ -958,6 +1110,7 @@ class App(QWidget):
             self.total=self.history.count(key) if key else 0
             self.leader=self.history.best(key) if key else None
             name,definition=self.history.action(key) if key else ('Nouvelle consigne',None)
+            self.execute_here.setVisible(bool(self.total) and (free_grasp.matches(definition) or ball_grasp.matches(definition)) and not busy)
             self.action_title.setText(run['request'] if busy and run and run.get('action')==key else name)
             lines=[f'{self.total} essais enregistrés' if self.total!=1 else '1 essai enregistré']
             if self.leader:
@@ -1010,10 +1163,12 @@ class App(QWidget):
             self.play_trial(self.selected,self.leader['num'])
 
     def play_trial(self,key,num):
+        self.edit_scene.setChecked(False)
         trial=self.history.trial(key,num)
         if not trial:return
         if trial['scene'] not in self.packs:
             self.state.setText('Le modèle local de cette scène est requis pour la relecture.');return
+        original_room=self.replay_room or (self.key,self.bots.currentIndex())
         self.stop_archive()
         self.show_layout(trial['scene'],json.loads(trial['layout']))
         self.bots.setCurrentIndex(int(trial['second']))
@@ -1024,9 +1179,10 @@ class App(QWidget):
             self.trace_play=(steps,positions,time.monotonic())
             self.state.setText(f'Relecture · essai {num}')
         else:
-            _,_,self.d,commands=prepare(trial['scene'],bool(trial['second']),[json.loads(trial['params'])],json.loads(trial['lesson']),self.layout_state)
+            _,_,self.d,commands=prepare(trial['scene'],bool(trial['second']),[json.loads(trial['params'])],json.loads(trial['lesson']),self.layout_state,json.loads(trial['coaching']).get('adjustments'))
             self.play=(commands[0],0)
             self.state.setText(f'Reconstitution MuJoCo · essai {num}')
+        self.replay_room=original_room
         self.replay_source=(key,num)
         self.tick()
     def closeEvent(self,event):

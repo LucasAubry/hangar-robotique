@@ -49,6 +49,8 @@ class History:
             db.execute('BEGIN IMMEDIATE')
             if 'layout' not in {col[1] for col in db.execute('PRAGMA table_info(runs)')}:
                 db.execute("ALTER TABLE runs ADD COLUMN layout TEXT NOT NULL DEFAULT '{}'")
+            if 'coaching' not in {col[1] for col in db.execute('PRAGMA table_info(runs)')}:
+                db.execute("ALTER TABLE runs ADD COLUMN coaching TEXT NOT NULL DEFAULT '{}'")
             db.execute('CREATE TABLE IF NOT EXISTS scene_layouts(scene TEXT PRIMARY KEY,layout TEXT NOT NULL)')
             if not db.execute('SELECT 1 FROM migrations WHERE id=1').fetchone():
                 if include_builtin:self.put(db, BUILTIN, BUILTIN_NAME, None)
@@ -98,8 +100,9 @@ class History:
             # Adopt the actual request when first exercising an imported skill.
             db.execute('UPDATE actions SET title=? WHERE key=? AND NOT EXISTS(SELECT 1 FROM runs WHERE action=?)',
                        (run['request'],key,key))
-            db.execute('INSERT INTO runs(id,action,scene,second,lesson,request,layout) VALUES(?,?,?,?,?,?,?)',(run['session'],key,run['scene'],run['second'],
-                       json.dumps(run['lesson']),run['request'],json.dumps(run.get('layout',{}))))
+            db.execute('INSERT INTO runs(id,action,scene,second,lesson,request,layout,coaching) VALUES(?,?,?,?,?,?,?,?)',(run['session'],key,run['scene'],run['second'],
+                       json.dumps(run['lesson']),run['request'],json.dumps(run.get('layout',{})),
+                       json.dumps({'notes':run.get('notes',''),'adjustments':run.get('adjustments',{})})))
 
     def reserve(self,key,count):
         with self.db() as db:
@@ -136,9 +139,40 @@ class History:
             return db.execute('SELECT t.num,t.score,t.ok,t.measured,t.params,t.result,r.lesson FROM trials t '
                 'JOIN runs r ON r.id=t.run WHERE '+where+' ORDER BY t.ok DESC,t.score DESC,t.num LIMIT 1',args).fetchone()
 
+    def transferable_grasp(self,key,relative_xy,adjustments):
+        """Prefer grips that held the cube at distinct positions relative to the arm."""
+        def cell(xy):return tuple(round(value/.015) for value in xy)
+        here=cell(relative_xy)
+        grips={}
+        with self.db() as db:
+            rows=db.execute(
+                'SELECT t.params,r.scene,r.second,r.lesson,r.layout,r.coaching,'
+                ' MAX(t.ok) AS held,MAX(CASE WHEN t.ok THEN t.score END) AS score'
+                ' FROM trials t JOIN runs r ON r.id=t.run WHERE t.action=? AND t.measured=1'
+                ' GROUP BY t.run,t.params',(key,))
+            for row in rows:
+                task=json.loads(row['lesson']) or {}
+                if 'placement' not in task:continue
+                if (json.loads(row['coaching']).get('adjustments') or {})!=(adjustments or {}):continue
+                moved=json.loads(row['layout']).get('moved',{})
+                if 'relative_xy' in task:
+                    point=cell(task['relative_xy'])
+                else:
+                    base=moved.get('b_base') if row['second'] else moved.get('base',[0,0])
+                    if base is None:continue
+                    point=cell([(v-origin)*(-1 if row['second'] else 1) for v,origin in zip(task['placement'],base)])
+                positions,failed,score=grips.setdefault(row['params'],(set(),set(),-float('inf')))
+                if row['held']:
+                    positions.add(point)
+                    grips[row['params']]=(positions,failed,max(score,row['score']))
+                else:failed.add(point)
+        eligible=[(here in positions,len(positions),score,params) for params,(positions,failed,score) in grips.items()
+                  if positions and (here not in failed or here in positions)]
+        return json.loads(max(eligible)[-1]) if eligible else None
+
     def context(self,key):
         with self.db() as db:
-            return db.execute('SELECT scene,second,lesson,layout FROM runs WHERE action=? ORDER BY rowid DESC LIMIT 1',(key,)).fetchone()
+            return db.execute('SELECT scene,second,lesson,layout,coaching FROM runs WHERE action=? ORDER BY rowid DESC LIMIT 1',(key,)).fetchone()
 
     def count(self,key):
         with self.db() as db:
@@ -151,12 +185,12 @@ class History:
     def page(self,key,offset,size,ranked=False):
         order='t.measured DESC,t.ok DESC,t.score DESC,t.num' if ranked else 't.num DESC'
         with self.db() as db:
-            return db.execute('SELECT t.num,t.ok,t.score,t.measured,r.scene,r.lesson FROM trials t JOIN runs r ON r.id=t.run '
+            return db.execute('SELECT t.num,t.ok,t.score,t.measured,r.scene,r.lesson,r.coaching FROM trials t JOIN runs r ON r.id=t.run '
                 'WHERE t.action=? ORDER BY '+order+' LIMIT ? OFFSET ?',(key,size,offset)).fetchall()
 
     def trial(self,key,num):
         with self.db() as db:
-            return db.execute('SELECT t.*,r.scene,r.second,r.lesson,r.layout FROM trials t JOIN runs r ON r.id=t.run '
+            return db.execute('SELECT t.*,r.scene,r.second,r.lesson,r.layout,r.coaching FROM trials t JOIN runs r ON r.id=t.run '
                               'WHERE t.action=? AND t.num=?',(key,num)).fetchone()
 
     def delete(self,key):

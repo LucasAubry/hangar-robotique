@@ -114,13 +114,20 @@ def fit_cube(bounds,mask,model,data,camera):
     return np.r_[xy,.014]
 
 
+def sweep(rig):
+    direction=rig.coaching.get('search')
+    if direction=='left':return tuple((-angle,n) for angle,n in SWEEP)
+    if direction=='front':return ((0.,96),(.65,74),(1.55,94),(-1.55,328))
+    return SWEEP
+
+
 def scan(model, rig, data, observe=None, pace=True):
     """Advance the same physics world that will perform the grasp."""
     commands = []
     previous = None
     start = time.monotonic()
     with mj.Renderer(model, height=HEIGHT, width=WIDTH) as renderer:
-        for angle, duration in SWEEP:
+        for angle, duration in sweep(rig):
             pan = rig.a[0]
             initial = data.ctrl[pan]
             for i in range(duration):

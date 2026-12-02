@@ -37,6 +37,11 @@ class TrialBrowser(QDialog):
         layout.addWidget(self.order)
         self.rows=QListWidget()
         layout.addWidget(self.rows,1)
+        self.indications=QLabel()
+        self.indications.setWordWrap(True)
+        self.indications.setTextFormat(Qt.PlainText)
+        layout.addWidget(self.indications)
+        self.rows.currentItemChanged.connect(self.show_notes)
         bottom=QHBoxLayout()
         self.previous=QPushButton('Précédent')
         self.next=QPushButton('Suivant')
@@ -60,6 +65,7 @@ class TrialBrowser(QDialog):
             text=result_text(row,json.loads(row['lesson']))
             item=QListWidgetItem(f"Essai {row['num']}    ·    {text}    ·    {SCENES[row['scene']]}")
             item.setData(Qt.UserRole,row['num'])
+            item.setData(Qt.UserRole+1,json.loads(row['coaching']).get('notes',''))
             self.rows.addItem(item)
         self.rows.setCurrentRow(0)
         pages=max(1,(total+self.size_per_page-1)//self.size_per_page)
@@ -67,6 +73,11 @@ class TrialBrowser(QDialog):
         self.previous.setEnabled(page>0)
         self.next.setEnabled(page+1<pages)
         self.watch.setEnabled(bool(rows))
+
+    def show_notes(self,item,_):
+        text=item.data(Qt.UserRole+1) if item else ''
+        self.indications.setText(text)
+        self.indications.setVisible(bool(text))
 
     def choose(self):
         item=self.rows.currentItem()

@@ -3,6 +3,7 @@ from pathlib import Path
 from functools import lru_cache
 import os
 import time
+import coaching
 import scene_objects
 import lessons
 import spatial_goal
@@ -20,7 +21,7 @@ JOINTS=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','g
 HOME=np.array([0.,-.85,.95,.95,0.,1.15])
 TIMES=(90,110,110,130,260)
 HOLD=250
-VERSION=13
+VERSION=14
 
 @lru_cache(maxsize=4)
 def load(scene):
@@ -37,6 +38,7 @@ def scene_model(scene,layout=None):
 class Rig:
     def __init__(self,m,second=False):
         self.m=m
+        self.coaching={}
         self.prefix='b_' if second else ''
         self.a=np.array([m.actuator(self.prefix+j).id for j in JOINTS])
         self.q=np.array([m.jnt_qposadr[m.joint(self.prefix+j).id] for j in JOINTS])
@@ -78,8 +80,8 @@ def reset(m,d,scene):
         rig=Rig(m,second); d.qpos[rig.q]=HOME; d.ctrl[rig.a]=HOME
     mj.mj_forward(m,d)
 
-def controls(m,rig,d,params):
-    cube=d.body('blue_cube').xpos.copy()
+def controls(m,rig,d,params,cube=None):
+    if cube is None:cube=d.body('blue_cube').xpos.copy()
     offset,depth=params
     axis=rig.xy(cube)-[.0388353,0]
     reach=np.linalg.norm(axis)+.0388353+offset
@@ -117,8 +119,9 @@ class Trial:
     detected: bool
 
 
-def plan_trial(scene,second,params,lesson=None,live=None,record=None,layout=None):
+def plan_trial(scene,second,params,lesson=None,live=None,record=None,layout=None,adjustments=None):
     m=scene_model(scene,layout);rig=Rig(m,second)
+    rig.coaching=coaching.validate(adjustments)
     d=mj.MjData(m);reset(m,d,scene)
     # A passive partner is parked away from the test cube.
     if scene=='duo':
@@ -135,32 +138,36 @@ def plan_trial(scene,second,params,lesson=None,live=None,record=None,layout=None
         if lesson.get('avoid_red') and 'rouge' in wrist_vision.survey(m,rig,d)[0]:
             raise ValueError('Cube rouge repéré. Évitement non validé.')
         return Trial(m,rig,d,d,np.empty((0,m.nu)),np.empty((len(params),0,m.nu)),True)
-    if free_grasp.matches(lesson):
-        if 'placement' in lesson:place_cube(m,d,lesson['placement'])
-        if lesson.get('avoid_red'):
+    visual_example=lesson is None and adjustments is not None
+    if free_grasp.matches(lesson) or visual_example:
+        if lesson and 'placement' in lesson:place_cube(m,d,lesson['placement'])
+        if lesson and lesson.get('avoid_red'):
             seen,_=wrist_vision.survey(m,rig,d)
             if 'rouge' in seen:raise ValueError('Cube rouge repéré par la caméra. Son évitement reste à configurer.')
         initial=mj.MjData(m)
         mj.mj_copyData(initial,m,d)
-        grasp_steps=free_grasp.BLOCKS*free_grasp.BLOCK_STEPS+free_grasp.HOLD
+        grasp_steps=sum(TIMES) if visual_example else free_grasp.BLOCKS*free_grasp.BLOCK_STEPS+free_grasp.HOLD
         def search_frame(step,q,stage):
             if record is not None:
                 record.append((step,q.copy()))
                 return True
             return live(step,wrist_vision.MAX_SCAN+grasp_steps,np.tile(q,(len(params),1)),stage)
         target,scan=wrist_vision.scan(m,rig,d,search_frame if live or record is not None else None,pace=live is not None)
-        commands=np.empty((len(params),0,m.nu)) if target is None else np.stack([
-            free_grasp.command_path(m,rig,d,p,target,lesson["goal"]) for p in params])
+        commands=np.empty((len(params),0,m.nu))
+        if target is not None:
+            paths=([controls(m,rig,d,p,target) for p in params] if visual_example else
+                   [free_grasp.command_path(m,rig,d,p,target,lesson["goal"]) for p in params])
+            commands=np.stack([coaching.commands(path,rig,d.ctrl) for path in paths])
         return Trial(m,rig,initial,d,scan,commands,target is not None)
     if lesson:
         commands=[lessons.command_path(m,rig,d,lesson,p) for p in params]
     else:
         commands=[controls(m,rig,d,p) for p in params]
-    return Trial(m,rig,d,d,np.empty((0,m.nu)),np.stack(commands),True)
+    return Trial(m,rig,d,d,np.empty((0,m.nu)),np.stack([coaching.commands(path,rig,d.ctrl) for path in commands]),True)
 
 
-def prepare(scene,second,params,lesson=None,layout=None):
-    trial=plan_trial(scene,second,params,lesson,layout=layout)
+def prepare(scene,second,params,lesson=None,layout=None,adjustments=None):
+    trial=plan_trial(scene,second,params,lesson,layout=layout,adjustments=adjustments)
     if ball_grasp.matches(lesson):
         _,commands=ball_grasp.episode(trial.model,trial.rig,trial.initial,params[0],replay=True)
         return trial.model,trial.rig,trial.initial,np.asarray(commands)[None,:,:]
@@ -218,9 +225,9 @@ def live_cpu(m,rig,d,ctrl,lesson,notify):
                 time.sleep(max(0,start+(i+1)*m.opt.timestep-time.monotonic()))
     return score_batch(m,rig,lesson,np.stack(goals,axis=1) if goals else None,np.stack(hold,axis=1))
 
-def start_batch(scene,second,params,lesson,live,record,layout):
+def start_batch(scene,second,params,lesson,live,record,layout,adjustments):
     scan=[] if record else None
-    trial=plan_trial(scene,second,params,lesson,live,scan,layout)
+    trial=plan_trial(scene,second,params,lesson,live,scan,layout,adjustments)
     paths=[[ [step,q.round(7).tolist()] for step,q in scan] for _ in params] if record else None
     return trial,paths
 
@@ -231,8 +238,8 @@ def attach_paths(results,paths):
     return results
 
 
-def cpu_batch(scene,second,params,lesson=None,live=None,record=False,layout=None):
-    trial,paths=start_batch(scene,second,params,lesson,live,record,layout)
+def cpu_batch(scene,second,params,lesson=None,live=None,record=False,layout=None,adjustments=None):
+    trial,paths=start_batch(scene,second,params,lesson,live,record,layout,adjustments)
     if not trial.detected:return attach_paths([dict(ok=False,score=-1.,measured=False) for _ in params],paths)
     m,rig,d,ctrl=trial.model,trial.rig,trial.world,trial.commands
     live=motion_frames(trial,live)
@@ -256,12 +263,12 @@ def cpu_batch(scene,second,params,lesson=None,live=None,record=False,layout=None
         results=score_batch(m,rig,lesson,goals,poses[:,-HOLD::5,:])
     return attach_paths(results,paths)
 
-def gpu_batch(scene,second,params,lesson=None,live=None,record=False,layout=None):
-    if ball_grasp.matches(lesson):return cpu_batch(scene,second,params,lesson,live,record,layout)
+def gpu_batch(scene,second,params,lesson=None,live=None,record=False,layout=None,adjustments=None):
+    if ball_grasp.matches(lesson):return cpu_batch(scene,second,params,lesson,live,record,layout,adjustments)
     import warp as wp
     import mujoco_warp as mw
     if not wp.is_cuda_available():raise RuntimeError('Aucun GPU NVIDIA CUDA disponible')
-    trial,paths=start_batch(scene,second,params,lesson,live,record,layout)
+    trial,paths=start_batch(scene,second,params,lesson,live,record,layout,adjustments)
     if not trial.detected:return attach_paths([dict(ok=False,score=-1.,measured=False) for _ in params],paths)
     m,rig,d,ctrl=trial.model,trial.rig,trial.world,trial.commands
     live=motion_frames(trial,live)

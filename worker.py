@@ -62,7 +62,7 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print):
                         if last!='wait':log('Connecté · en attente d’essais');last='wait'
                         stop.wait(.6);continue
                     last='work';params=task['params']
-                    if lane==0 and not extras and task.get('live') and ball_grasp.matches(task.get('lesson')):
+                    if lane==0 and not extras and ('CUDA' not in backend or ball_grasp.matches(task.get('lesson'))):
                         for n in range(1,4):
                             thread=threading.Thread(target=extra_lane,args=(n,),daemon=True)
                             extras.append(thread);thread.start()
@@ -80,7 +80,7 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print):
                         return c.post('/frame',dict(identity,job=task['id'],step=step,total=total,stage=stage,positions=positions.round(6).tolist()))['active']
                     log(f"Calcul de {len(params)} essais · {backend}")
                     running['job']=task['id'];pending=dict(identity,job=task['id'])
-                    try:pending['results']=compute(task['scene'],task['second'],params,lesson,send_frame if task.get('live') else None,record=bool(task.get('record')),layout=task.get('layout'))
+                    try:pending['results']=compute(task['scene'],task['second'],params,lesson,send_frame if task.get('live') else None,record=bool(task.get('record')),layout=task.get('layout'),adjustments=task.get('adjustments'))
                     except Exception as e:pending['error']=str(e);log('Erreur de calcul : '+str(e))
                 except (OSError,http.client.HTTPException) as e:
                     if last!='lost':log('Mac inaccessible · nouvelle tentative : '+str(e));last='lost'

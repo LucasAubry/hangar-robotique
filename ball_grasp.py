@@ -1,5 +1,6 @@
 """Visually guided grasp of the orange tabletop ball."""
 import numpy as np
+import coaching
 import mujoco as mj
 from mujoco import rollout
 import wrist_vision as vision
@@ -33,7 +34,7 @@ def path(m,rig,d,target,params):
         block=np.tile(d.ctrl,(n,1))
         block[:,rig.a]=previous+(end-previous)*weight
         commands.append(block);previous=end
-    return np.concatenate(commands)
+    return coaching.commands(np.concatenate(commands),rig,d.ctrl)
 
 
 def trajectories(m,d,commands):
@@ -190,7 +191,7 @@ def episode(model,rig,initial,params,notify=None,replay=False,record=None):
     with mj.Renderer(model,height=vision.HEIGHT,width=vision.WIDTH) as renderer:
         for attempt in range(2):
             last=None;target=None
-            for angle,n in ((d.ctrl[rig.a[0]],24),*vision.SWEEP):
+            for angle,n in ((d.ctrl[rig.a[0]],24),*vision.sweep(rig)):
                 pan=rig.a[0];initial_pan=d.ctrl[pan]
                 for i in range(n):
                     ctrl=d.ctrl.copy();ctrl[pan]=initial_pan+(angle-initial_pan)*(i+1)/n

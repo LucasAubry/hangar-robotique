@@ -33,8 +33,22 @@ def interpret(text):
     return {'id': ID, 'goal': GOAL}
 
 
+def grasp_proposal(offset=-.019, contact_z=.0175, closed=-.09):
+    """Reusable approach, descent, closure and lift in the observed cube's frame."""
+    reach=offset/.038
+    opened=1.
+    closed=(closed+.14)/.68-1
+    proposal=[]
+    for height,jaw in ((.078,opened),(contact_z,opened),(contact_z,closed),(.083,closed)):
+        elevation=2*np.sqrt((height-.012)/.093)-1
+        proposal.extend((reach,float(elevation),jaw))
+    return proposal
+
+
 def candidate(rng, best, goal=GOAL):
-    # Every block uses the same prior. Nothing assigns a role to a given block.
+    if goal==GOAL and (best is None or rng.random()<.30):
+        return grasp_proposal(rng.uniform(-.027,-.007),rng.uniform(.013,.026),rng.uniform(-.14,.035))
+    # Other goals can explore the four motor blocks without a predefined order.
     def draw(index):
         if index % 3 == 2:
             return rng.choice([-1., 1., rng.uniform(-1, 1)])
