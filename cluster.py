@@ -24,7 +24,7 @@ class Coordinator:
         self.key=secrets.token_urlsafe(24)
         self.rng=random.Random()
 
-    def start(self,scene,second,allowed,limit,until,lesson=None,live=False,seed=None,views=2,request="",action=None,item=None,layout=None,parallel=4,notes='',adjustments=None):
+    def start(self,scene,second,allowed,limit,until,lesson=None,live=False,seed=None,views=2,request="",action=None,item=None,layout=None,parallel=4,notes='',adjustments=None,interpreter=None,model_name=''):
         adjustments=coaching.validate(adjustments)
         additions,_=freeze(layout)
         nq={'solo':13,'duo':19,'mixed':14,'objects':20}[scene]+7*len(additions)
@@ -32,7 +32,7 @@ class Coordinator:
         with self.lock:
             if not allowed:raise ValueError('Sélectionne une machine de calcul.')
             if self.run and self.run['active']:raise ValueError('Une série est déjà en cours.')
-            run=dict(notes=notes,adjustments=adjustments,parallel=max(1,min(MAX_PARALLEL,int(parallel))),layout=layout or {},nq=nq,active=True,action=action,session=secrets.token_hex(8),scene=scene,second=second,allowed=set(allowed),limit=limit,until=until and not spatial_goal.matches(lesson),best_trial=None,
+            run=dict(model_name=model_name,interpreter=interpreter,notes=notes,adjustments=adjustments,parallel=max(1,min(MAX_PARALLEL,int(parallel))),layout=layout or {},nq=nq,active=True,action=action,session=secrets.token_hex(8),scene=scene,second=second,allowed=set(allowed),limit=limit,until=until and not spatial_goal.matches(lesson) and not (lesson and lesson.get('goal')==free_grasp.HEIGHT_GOAL),best_trial=None,
                           lesson=lesson,live=live,views=max(1,min(4,int(views))),request=request,frames={},display_id=0,correction=None,seed=seed,started=time.monotonic(),participated=set(),completed=0,issued=0,wins=0,best=None,best_ok=False,leases={},retry=deque(),counts={},error='',last_batch=None)
 
             if self.history and action:self.history.start(run,action,item)
@@ -113,7 +113,7 @@ class Coordinator:
             r=self.run
             lease=r and r['leases'].get(job)
             if not r or not r['active'] or not r['live'] or not lease or lease['peer']!=peer:return False
-            if stage not in ('','search','found','grasp','missing') and stage not in ball_grasp.LABELS:raise ValueError('Phase inconnue')
+            if stage not in ('','search','found','grasp','missing') and stage not in ball_grasp.LABELS and stage not in coaching.STAGES:raise ValueError('Phase inconnue')
             nq=r['nq']
             maximum=3100 if ball_grasp.matches(r['lesson']) else 1500
             if len(positions)!=len(lease['params']) or not 1<=step<=total<=maximum:raise ValueError('Image incorrecte')
@@ -168,8 +168,8 @@ class Coordinator:
                     r.update(active=False,error='Enregistrement impossible · '+str(error));r['leases'].clear();return
             if frame and frame['job']==job:
                 frame['results']=[x['ok'] for x in results]
-                if spatial_goal.matches(r['lesson']):
-                    frame['measures']=[abs(x['score']) if x['measured'] else None for x in results]
+                if spatial_goal.matches(r['lesson']) or (r['lesson'] and r['lesson'].get('goal')==free_grasp.HEIGHT_GOAL):
+                    frame['measures']=[abs(x['score']) if x.get('measured',True) else None for x in results]
                 frame['pause_until']=time.monotonic()+.80
             del r['leases'][job]
             for index,(p,obs) in enumerate(zip(l['params'],results)):

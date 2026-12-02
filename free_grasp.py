@@ -19,7 +19,8 @@ DISPLACE_GOAL = 'move_blue_cube'
 DISPLACE_ID = 'instruction:deplacer-cube-bleu:v1'
 DISPLACE_NAME = 'Déplacer le cube bleu'
 MOVE_DISTANCE = .04
-OBJECTIVES = {GOAL: (ID, NAME), DISPLACE_GOAL: (DISPLACE_ID, DISPLACE_NAME)}
+HEIGHT_GOAL='maximize_held_cube_height'
+OBJECTIVES = {HEIGHT_GOAL:('instruction:hauteur-cube:v1','Lever le cube le plus haut possible'),GOAL: (ID, NAME), DISPLACE_GOAL: (DISPLACE_ID, DISPLACE_NAME)}
 
 
 def matches(lesson):
@@ -46,6 +47,10 @@ def grasp_proposal(offset=-.019, contact_z=.0175, closed=-.09):
 
 
 def candidate(rng, best, goal=GOAL):
+    if goal==HEIGHT_GOAL and (best is None or rng.random()<.45):
+        proposal=grasp_proposal(rng.uniform(-.027,-.007),rng.uniform(.013,.026),rng.uniform(-.14,.035))
+        proposal[10]=rng.uniform(-.6,1.)
+        return proposal
     if goal==GOAL and (best is None or rng.random()<.30):
         return grasp_proposal(rng.uniform(-.027,-.007),rng.uniform(.013,.026),rng.uniform(-.14,.035))
     # Other goals can explore the four motor blocks without a predefined order.
@@ -85,11 +90,21 @@ def command_path(model, rig, data, params, visual_target, goal=GOAL):
     steps = BLOCKS * BLOCK_STEPS
     commands = np.broadcast_to(data.ctrl, (steps + HOLD, model.nu)).copy()
     blend = np.minimum(1, np.arange(1, BLOCK_STEPS + 1) / 85.)[:, None]
-    for index, (reach, elevation, grip) in enumerate(np.reshape(params, (BLOCKS, 3))):
+    phases=np.reshape(params,(BLOCKS,3))
+    ordered=rig.coaching.get('procedure')=='visual_grasp' or goal==HEIGHT_GOAL
+    if ordered:
+        # Learn offsets, contact depth, closure and lift without permuting the requested phases.
+        reach=float(np.clip(phases[1,0],-.82,.20))
+        low=float(np.clip(phases[1,1],-.95,-.15))
+        close=float(np.clip(phases[2,2],-1.,-.6))
+        phases=((reach,.68,1.),(reach,low,1.),(reach,low,close),(reach,phases[3,1],close))
+    for index,(reach,elevation,grip) in enumerate(phases):
         target = previous.copy()
         target[0] = -np.arctan2(radial[1], radial[0])
         # Finer resolution near the table, with a continuous range up to 10 cm.
         z = .012 + .093 * ((elevation + 1) / 2) ** 2
+        if ordered and index==3:
+            z=(.065+.16*(elevation+1)/2) if goal==HEIGHT_GOAL else max(.07,z)
         radial_offset = .038 * reach
         if goal == spatial_goal.GOAL:
             radial_offset = reach * (.65 * distance if reach < 0 else .10)
@@ -132,7 +147,7 @@ def evaluate_displacement(model, rig, paths, origin):
     return results
 
 
-def evaluate(model, rig, paths):
+def evaluate(model, rig, paths, height_goal=False):
     cube_geom = model.geom('cube').id
     pads = [model.geom(rig.prefix + name).id for name in
             ('gripper_pad', 'moving_jaw_so101_v1_pad')]
@@ -142,6 +157,7 @@ def evaluate(model, rig, paths):
         peak_nearness = 0.
         peak_grasp = 0.
         held = []
+        heights=[]
         for qpos in path:
             data.qpos[:] = qpos
             mj.mj_fwdPosition(model, data)
@@ -156,8 +172,10 @@ def evaluate(model, rig, paths):
             count = sum(pad in touching for pad in pads)
             height = float(np.clip((cube[2] - .014) / .065, 0, 1))
             peak_grasp = max(peak_grasp, .24 * count + nearness + (height if count == 2 else 0))
-            held.append(count == 2 and cube[2] >= .044)
+            heights.append(float(cube[2]))
+            held.append(count == 2 and cube[2] >= (.017 if height_goal else .044))
         tail = held[-HOLD // SAMPLE:]
         score = peak_nearness + peak_grasp + 2 * np.mean(tail)
+        if height_goal:score=min(heights[-len(tail):]) if all(tail) else 0.
         results.append({'ok': bool(all(tail)), 'score': round(float(score), 6)})
     return results

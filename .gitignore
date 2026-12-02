@@ -3,7 +3,11 @@
 !/.gitignore
 !/README.md
 !/requirements.txt
-!/Langage.swift
+!/AtelierVision.swift
+!/PlanKey.swift
+!/language.py
+!/chatgpt-plan.mjs
+!/build_chatgpt.sh
 !/atelier.spec
 !/ball_grasp.py
 !/cluster.py

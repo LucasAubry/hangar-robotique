@@ -1,13 +1,18 @@
+import sys
+import language
+
+if __name__=='__main__' and sys.argv[1:]==['--interpret']:
+    sys.exit(language.main())
+
 import copy
 import json
-import platform
 import sqlite3
-import os, sys, shutil, tempfile, threading, time
+import os, shutil, tempfile, threading, time
 from pathlib import Path
 import numpy as np
 import mujoco as mj
-from PySide6.QtCore import Qt,QTimer,QPoint,QSize,QStandardPaths,Signal,QProcess
-from PySide6.QtGui import QImage,QPixmap
+from PySide6.QtCore import Qt,QTimer,QPoint,QSize,QStandardPaths,Signal,QProcess,QUrl
+from PySide6.QtGui import QImage,QPixmap,QDesktopServices
 from PySide6.QtWidgets import (QApplication,QPlainTextEdit,QMenu,QWidget,QLabel,QLineEdit,QPushButton,QComboBox,QVBoxLayout,QHBoxLayout,QGridLayout,QStackedWidget,QDialog,QCheckBox,QSpinBox,QFileDialog,QInputDialog,QMessageBox,QFrame,QSizePolicy,QListWidget,QListWidgetItem)
 from physics import SCENES,Rig,HOME,load,reset,prepare,cpu_batch,ASSETS,place_cube,scene_model
 import scene_objects
@@ -104,6 +109,7 @@ class App(QWidget):
         self.replay_source=None
         self.replay_room=None
         self.pending_launch=None
+        self.account_process=None
         self.reader=None
         self.read_timeout=QTimer(self)
         self.read_timeout.setSingleShot(True)
@@ -157,7 +163,7 @@ class App(QWidget):
         self.settings=QDialog(self)
         self.settings.setWindowTitle('Machines et réglages')
         self.settings.setMinimumWidth(420)
-        head.addWidget(button('Machines et réglages',self.settings.show))
+        head.addWidget(button('Machines et réglages',self.show_settings))
         root.addLayout(head)
 
         card=QFrame()
@@ -318,6 +324,15 @@ class App(QWidget):
         root.addLayout(footer)
 
         v=QVBoxLayout(self.settings)
+        v.addWidget(title('Compte ChatGPT'))
+        self.account_status=QLabel()
+        self.account_status.setWordWrap(True)
+        v.addWidget(self.account_status)
+        self.signin=button('Continuer avec ChatGPT',lambda:self.account_command('login'))
+        self.signout=button('Se déconnecter',lambda:self.account_command('logout'))
+        self.usage=button('Gérer mon utilisation',lambda:QDesktopServices.openUrl(QUrl('https://chatgpt.com/settings/usage')))
+        v.addLayout(row(self.signin,self.signout,self.usage))
+        self.signout.hide()
         v.addWidget(title('Machines de calcul'))
         self.targets=QVBoxLayout()
         v.addLayout(self.targets)
@@ -724,17 +739,14 @@ class App(QWidget):
         if dest:
             try:shutil.copyfile(src,dest);self.network.setText('Agent exporté. Sur le PC, extrais le ZIP puis ouvre « Connecter.cmd ».')
             except OSError as e:QMessageBox.warning(self,'Export impossible',str(e))
-    def start_instruction(self):
+    def start_instruction(self,text=None,single=False):
         if self.draft is not None or not self.rig or self.reader is not None:return
         if self.manager.run and self.manager.run['active']:return
-        text=self.instruction.text().strip()
+        text=self.instruction.text().strip() if text is None else text
         if not text:
             self.state.setText('Écris une consigne ou une question sur la scène.')
             return
         self.state.setProperty('series',None)
-        if int(platform.mac_ver()[0].split('.')[0] or 0) < 27:
-            self.state.setText('La compréhension visuelle locale demande macOS 27 et Apple Intelligence.')
-            return
         self.edit_scene.setChecked(False)
         self.play=None
         try:
@@ -756,37 +768,73 @@ class App(QWidget):
         payload={'text':text,'images':image_paths,'cubes':['cube '+c for c,points in self.seen.items() for _ in points]+['balle ou boule']*len(self.balls),
                  'lessons':[x['name'] for x in self.store.items.values() if not free_grasp.matches(x) and not ball_grasp.matches(x)]}
         self.pending_launch=None
-        self.read_request(payload)
+        self.read_request(payload,single)
 
-    def read_request(self,payload):
+    def show_settings(self):
+        self.settings.show()
+        self.account_command('status')
+
+    def account_command(self,action):
+        if self.account_process:return
+        try:node,bridge=language.runtime()
+        except ValueError as error:
+            self.account_status.setText(str(error));return
+        child=QProcess(self)
+        self.account_process=child
+        self.signin.setEnabled(False);self.signout.setEnabled(False)
+        self.account_status.setText('Autorise Hangar Robotique dans ton navigateur.' if action=='login' else 'Vérification du compte…')
+        def finished(code):
+            if self.account_process is not child:return
+            self.account_process=None
+            self.signin.setEnabled(True);self.signout.setEnabled(True)
+            try:
+                if code:raise ValueError(bytes(child.readAllStandardError()).decode(errors='replace')[:350] or 'Connexion ChatGPT indisponible.')
+                session=json.loads(bytes(child.readAllStandardOutput()))
+                sharing=session['sharing']
+                self.account_status.setText('Abonnement ChatGPT connecté' if sharing else 'Autorise l’utilisation de ton abonnement.' if session['status']=='connected' else 'Compte ChatGPT à connecter')
+                self.signin.setVisible(not sharing)
+                self.signout.setVisible(session['status']=='connected')
+            except (ValueError,KeyError) as error:self.account_status.setText(str(error))
+            child.deleteLater()
+        child.finished.connect(lambda code,_:finished(code))
+        child.errorOccurred.connect(lambda error:finished(1) if error==QProcess.FailedToStart else None)
+        child.start(node,[bridge,action])
+
+    def read_request(self,payload,single=False):
         notes=self.notes.toPlainText().strip()
         if len(notes)>1500:
             self.state.setText('Les indications sont limitées à 1 500 caractères.');return
         payload['notes']=notes
+        self.request_context=(payload['text'],single)
         reader=QProcess(self)
         self.reader=reader
         reader.finished.connect(lambda code,status:self.read_finished(reader,code))
         reader.errorOccurred.connect(lambda _:self.reader_error(reader))
-        self.state.setText('Analyse des vues de la caméra et de la consigne…')
+        self.state.setProperty('series',None)
+        self.state.setText('Interprétation de la consigne par ChatGPT…')
         self.refresh()
-        reader.start(str(Path(__file__).with_name('AtelierLangage')),[])
+        folder=Path(self.tmp.name)/'interpretation'
+        folder.mkdir(exist_ok=True)
+        reader.setWorkingDirectory(str(folder))
+        args=[] if getattr(sys,'frozen',False) else [str(Path(__file__).resolve())]
+        reader.start(sys.executable,[*args,'--interpret'])
         reader.write(json.dumps(payload).encode())
         reader.closeWriteChannel()
-        self.read_timeout.start(120000 if notes else 90000)
+        self.read_timeout.start(150000)
 
     def cancel_read(self):
         reader=self.reader
         if reader is not None:
             self.reader=None
             reader.kill()
-            self.state.setText('Le modèle local n’a pas répondu à temps. Tu peux réessayer.')
+            self.state.setText('ChatGPT n’a pas répondu à temps. Tu peux réessayer.')
             self.refresh()
 
     def reader_error(self,reader):
         if self.reader is reader and reader.error()==QProcess.FailedToStart:
             self.reader=None
             self.read_timeout.stop()
-            self.state.setText('Le modèle visuel local ne peut pas démarrer · '+reader.errorString())
+            self.state.setText('L’interpréteur ChatGPT ne peut pas démarrer · '+reader.errorString())
             reader.deleteLater()
             self.refresh()
 
@@ -799,22 +847,27 @@ class App(QWidget):
         try:
             if code:
                 message=bytes(reader.readAllStandardError()).decode(errors='replace').strip()
-                raise ValueError(message or 'Le modèle visuel local est indisponible.')
-            plan=json.loads(bytes(reader.readAllStandardOutput()))
+                if len(message)>800:
+                    limited=any(word in message.lower() for word in ('usage limit','quota','rate limit'))
+                    message='Limite d’utilisation de ChatGPT atteinte.' if limited else 'ChatGPT n’a pas pu interpréter la consigne. Vérifie la connexion à ChatGPT.'
+                raise ValueError(message or 'La connexion à ChatGPT est indisponible.')
+            plan=language.decode(bytes(reader.readAllStandardOutput()))
+            if plan['skill']=='unsupported':raise ValueError(plan['clarification'] or 'Cette consigne dépasse les gestes disponibles.')
+            self.last_model=plan.get('model','')
             adjustments=coaching.validate(plan.get('adjustments'))
             if self.pending_launch:
                 item,avoid,title,single=self.pending_launch
                 self.pending_launch=None
                 self.launch(item,self.watch.isChecked() or single,avoid,request=title,adjustments=adjustments,single=single)
-            else:self.apply_plan(plan)
+            else:self.apply_plan(plan,*self.request_context)
         except (ValueError,TypeError,KeyError) as error:
             self.state.setText(str(error))
 
-    def apply_plan(self,plan):
+    def apply_plan(self,plan,request=None,single=False):
         skill,target,avoid=plan['skill'],plan['target'],plan['avoid']
         observation=plan['observation'].strip()
         colors={'blue_cube':'bleu','red_cube':'rouge'}
-        if plan.get('adjustments') and skill not in ('grasp','displace','optimize','lesson','unsupported'):
+        if plan.get('adjustments') and skill not in ('grasp','liftHighest','displace','optimize','lesson','unsupported'):
             raise ValueError('Ces indications s’appliquent aux essais d’entraînement.')
         if skill=='inspect':
             if target in colors:
@@ -841,7 +894,7 @@ class App(QWidget):
             if len(self.balls)!=1 or not self.has_ball():
                 raise ValueError('La caméra doit repérer une balle orange pour lancer cette prise.')
             item=self.store.items.get(ball_grasp.ID) or {'id':ball_grasp.ID,'goal':ball_grasp.GOAL,'name':ball_grasp.NAME,'learned':{}}
-        elif skill in ('grasp','displace','optimize'):
+        elif skill in ('grasp','liftHighest','displace','optimize'):
             if target=='any_cube' and sum(map(len,self.seen.values()))==1:
                 target=next(k for k,c in colors.items() if c in self.seen)
             if target not in colors:raise ValueError('Précise une cible que la caméra peut localiser pour la pince.')
@@ -853,11 +906,11 @@ class App(QWidget):
                 item=spatial_goal.make(plan.get('objective'))
                 item=self.store.items.get(item['id'],item)
             else:
-                goal=free_grasp.GOAL if skill=='grasp' else free_grasp.DISPLACE_GOAL
+                goal={'grasp':free_grasp.GOAL,'liftHighest':free_grasp.HEIGHT_GOAL,'displace':free_grasp.DISPLACE_GOAL}[skill]
                 identifier,name=free_grasp.OBJECTIVES[goal]
                 item=self.store.items.get(identifier) or {'id':identifier,'goal':goal,'name':name,'learned':{}}
         else:raise ValueError('Ce mouvement demande une nouvelle compétence.')
-        if self.launch(item,self.watch.isChecked(),avoid=='red_cube',observation,self.instruction.text().strip(),adjustments=plan.get('adjustments')):
+        if self.launch(item,self.watch.isChecked() or single,avoid=='red_cube',observation,request or self.instruction.text().strip(),adjustments=plan.get('adjustments'),single=single):
             if ball_grasp.matches(item):return
             if item['id'] not in self.store.items:
                 self.store.items[item['id']]=item
@@ -878,7 +931,12 @@ class App(QWidget):
         notes=self.notes.toPlainText().strip()
         context=self.history.context(self.selected)
         saved=json.loads(context['coaching']) if context else {}
-        if notes and notes!=saved.get('notes'):
+        changed=notes!=saved.get('notes','') or saved.get('interpreter')!=language.REVISION
+        self.last_model=saved.get('model','')
+        if changed and (free_grasp.matches(item) or ball_grasp.matches(item)):
+            self.start_instruction(text=title,single=single)
+            return
+        if changed and notes:
             self.edit_scene.setChecked(False)
             self.pending_launch=(item,avoid,title,single)
             self.read_request(dict(text=title,images=[],cubes=[],lessons=[],notesOnly=True))
@@ -909,13 +967,16 @@ class App(QWidget):
         if prior and (not seed or (prior['ok'],prior['score']) >= (learned.get('ok',False),learned.get('score',-float('inf')))):
             result=json.loads(prior['result'])
             seed=result.get('used') or json.loads(prior['params'])
-        if item and item.get('goal')==free_grasp.GOAL:
+        if item and item.get('goal') in (free_grasp.GOAL,free_grasp.HEIGHT_GOAL):
             current_xy=self.rig.xy(self.d.body('blue_cube').xpos)
             lesson['relative_xy']=current_xy.tolist()
             transfer=self.history.transferable_grasp(key,current_xy,adjustments)
             legacy_seed=seed if not prior and learned.get('ok') else None
             seed=transfer or legacy_seed or free_grasp.grasp_proposal()
-        if item and item.get('poses') and (adjustments or {}).get('search'):
+        procedure=(adjustments or {}).get('procedure')
+        if procedure=='visual_grasp' and not (item and item.get('goal') in (free_grasp.GOAL,free_grasp.HEIGHT_GOAL) or item is None):
+            self.state.setText('La séquence de prise visuelle demande une consigne de prise du cube.');return False
+        if item and item.get('poses') and ((adjustments or {}).get('search') or procedure):
             self.state.setText('Une leçon de poses ne recherche pas de cible. Choisis une consigne de prise pour guider la recherche.')
             return False
         layout=copy.deepcopy(self.layout_state)
@@ -928,7 +989,7 @@ class App(QWidget):
                     break
             else:layout.setdefault('moved',{})[obj]=xy
         try:
-            self.manager.start(self.key,self.rig.prefix=='b_',enabled,1 if single else self.maximum.value(),(ball_grasp.matches(lesson) or self.until.isChecked()),lesson,live,seed,self.views.value(),request or (item['name'] if item else BUILTIN_NAME),key,item,layout=layout,parallel=self.parallel.value(),notes=self.notes.toPlainText().strip(),adjustments=adjustments)
+            self.manager.start(self.key,self.rig.prefix=='b_',enabled,1 if single else self.maximum.value(),(ball_grasp.matches(lesson) or self.until.isChecked()),lesson,live,seed,self.views.value(),request or (item['name'] if item else BUILTIN_NAME),key,item,layout=layout,parallel=self.parallel.value(),notes=self.notes.toPlainText().strip(),adjustments=adjustments,interpreter=language.REVISION,model_name=getattr(self,'last_model',''))
             self.stop_archive()
             self.edit_scene.setChecked(False)
             self.selected=key
@@ -1187,6 +1248,8 @@ class App(QWidget):
         self.tick()
     def closeEvent(self,event):
         self.read_timeout.stop()
+        if self.account_process:
+            self.account_process.kill();self.account_process.waitForFinished(1000)
         if self.reader is not None:
             reader=self.reader;self.reader=None;reader.kill();reader.waitForFinished(1000)
         self.exiting.set();self.manager.stop();self.timer.stop();self.panel.stop()

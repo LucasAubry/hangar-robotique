@@ -118,6 +118,7 @@ def sweep(rig):
     direction=rig.coaching.get('search')
     if direction=='left':return tuple((-angle,n) for angle,n in SWEEP)
     if direction=='front':return ((0.,96),(.65,74),(1.55,94),(-1.55,328))
+    if rig.coaching.get('procedure') and not direction:return ((.32,32),*SWEEP[1:])
     return SWEEP
 
 

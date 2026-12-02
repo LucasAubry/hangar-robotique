@@ -27,12 +27,26 @@ Depuis une scène compatible, lance des essais puis sélectionne une consigne à
 
 Pour essayer une prise déjà entraînée après avoir déplacé le cube bleu, sélectionne la consigne et clique sur **Exécuter ici**. La caméra localise le cube dans la scène actuelle. Le contrôleur recalcule les positions du bras à partir de cette observation et des réglages de prise. **Réentraîner** poursuit l’exploration. Les indications écrites peuvent orienter la recherche, ralentir le geste et modifier l’ouverture ou le serrage de la pince. Sélectionner un essai dans l’historique affiche ses indications.
 
-## Modules facultatifs du Mac
+## Compréhension avec ChatGPT
 
-La compréhension des consignes utilise Apple Intelligence sur un Mac compatible avec macOS 27 ou ultérieur. Pour construire le module avec le SDK correspondant :
+Dans **Machines et réglages → Continuer avec ChatGPT**, autorise Hangar Robotique à utiliser ton abonnement. Le navigateur présente le consentement, puis rend la main à l’application. **Gérer mon utilisation** ouvre les réglages ChatGPT. Le modèle reçoit la consigne, les indications, les noms des leçons et l’inventaire textuel de la scène. Les images et les trajectoires restent locales. La connexion dépend de l’éligibilité du compte et de ses limites d’utilisation. [Guide officiel pour les applications open source](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt)
+
+La prise visuelle peut attendre une détection avant l’approche et imposer l’ordre approche, positionnement, fermeture et levée. L’objectif de hauteur compare la hauteur du centre du cube maintenu entre les doigts en fin d’essai, en centimètres dans l’historique.
+
+Pour construire le module de connexion sur Mac, installe Node.js 22.12 ou ultérieur, npm, Git et les outils Swift. Exécute la commande suivante avant de lancer l’app depuis les sources ou de la distribuer.
 
 ```sh
-xcrun swiftc -parse-as-library -O -target arm64-apple-macosx27.0 Langage.swift -o AtelierLangage
+./build_chatgpt.sh
+```
+
+Le script construit le runtime officiel à une révision fixée et copie ses licences dans la distribution. Les identifiants OAuth sont protégés avec le trousseau du Mac. Le SDK est distribué sous sa licence non commerciale. [Licence du DevKit](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/main/LICENSE)
+
+## Modules facultatifs du Mac
+
+Le module visuel local décrit les objets supplémentaires à partir des recadrages de la caméra sur un Mac compatible avec Apple Intelligence. Pour le construire avec le SDK macOS 27 :
+
+```sh
+xcrun swiftc -parse-as-library -O -target arm64-apple-macosx27.0 AtelierVision.swift -o AtelierVision
 ```
 
 La présélection Metal peut être compilée dans le même dossier :

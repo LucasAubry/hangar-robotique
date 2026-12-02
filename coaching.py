@@ -1,7 +1,8 @@
 """Bounded adjustments interpreted from the optional written training notes."""
 import numpy as np
 
-OPTIONS = {'opening':('wide','normal'), 'closing':('tight','loose','normal'),
+STAGES={'approach':'Approche du cube','align':'Mise en position','close_jaw':'Fermeture de la pince','lift_cube':'Levée du cube','hold_cube':'Maintien'}
+OPTIONS = {'procedure':('visual_grasp','find_first'),'opening':('wide','normal'), 'closing':('tight','loose','normal'),
            'speed':('slow','normal'), 'search':('left','right','front','normal')}
 
 

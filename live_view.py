@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QComb
 import numpy as np
 import mujoco as mj
 from physics import scene_model
+import coaching
 import free_grasp
 import spatial_goal
 import ball_grasp
@@ -149,6 +150,13 @@ class LiveView(QWidget):
         self.renderer = DisplayRenderer(self.model)
         lesson = run['lesson'] or {}
         self.ball = ball_grasp.matches(lesson)
+        self.height_goal=lesson.get('goal')==free_grasp.HEIGHT_GOAL
+        procedure=run.get('adjustments',{}).get('procedure')
+        if procedure:
+            sequence='Caméra → cible repérée → approche → mise en position → prise' if procedure=='visual_grasp' else 'Recherche caméra avant manipulation'
+            self.reading='   ·   '.join(filter(None,(self.reading,sequence)))
+        if run.get('model_name'):self.reading='   ·   '.join(filter(None,(run['model_name'],self.reading)))
+        if self.height_goal:self.reading='   ·   '.join(filter(None,(self.reading,'Objectif : hauteur tenue maximale')))
         self.comparison = lesson.get('objective')
         self.displacing = lesson.get('goal') == free_grasp.DISPLACE_GOAL or bool(self.comparison)
         if self.comparison:
@@ -224,7 +232,9 @@ class LiveView(QWidget):
                 verdict = ball_grasp.LABELS.get(stage, verdict)
             elif busy and not frame['results']:
                 verdict = {'search':'Recherche du cube','found':'Cube repéré','missing':'Cube introuvable',
-                           'grasp':'Déplacement' if self.displacing else 'Tentative de prise'}.get(stage,verdict)
+                           'grasp':'Déplacement' if self.displacing else 'Tentative de prise'}.get(stage,coaching.STAGES.get(stage,verdict))
+            if self.height_goal and frame['results'] and frame['results'][i]:
+                verdict='Hauteur tenue · '+spatial_goal.format_distance(frame['measures'][i])
             self.data.qpos[:] = frame['positions'][i]
             mj.mj_forward(self.model,self.data)
             if self.comparison:

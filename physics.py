@@ -21,7 +21,7 @@ JOINTS=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','g
 HOME=np.array([0.,-.85,.95,.95,0.,1.15])
 TIMES=(90,110,110,130,260)
 HOLD=250
-VERSION=14
+VERSION=15
 
 @lru_cache(maxsize=4)
 def load(scene):
@@ -175,10 +175,16 @@ def prepare(scene,second,params,lesson=None,layout=None,adjustments=None):
     return trial.model,trial.rig,trial.initial,np.concatenate([prefix,trial.commands],axis=1)
 
 
-def motion_frames(trial,live):
+def motion_frames(trial,live,lesson):
     if live is None or not len(trial.scan):return live
     offset=len(trial.scan)
-    return lambda step,total,q:live(offset+step,offset+total,q,'grasp')
+    ordered=trial.rig.coaching.get('procedure')=='visual_grasp' or (lesson and lesson.get('goal')==free_grasp.HEIGHT_GOAL)
+    def notify(step,total,q):
+        stage='grasp'
+        if ordered:
+            stage=('approach','align','close_jaw','lift_cube','hold_cube')[min(4,(step-1)//free_grasp.BLOCK_STEPS)]
+        return live(offset+step,offset+total,q,stage)
+    return notify
 
 
 def evaluate(m,rig,qposes):
@@ -200,7 +206,7 @@ def score_batch(m,rig,lesson,goals,hold):
     if lesson and lesson['goal']==free_grasp.DISPLACE_GOAL:
         origin=lesson.get('placement',m.body('blue_cube').pos[:2])
         return free_grasp.evaluate_displacement(m,rig,hold,origin)
-    if free_grasp.matches(lesson):return free_grasp.evaluate(m,rig,hold)
+    if free_grasp.matches(lesson):return free_grasp.evaluate(m,rig,hold,lesson["goal"]==free_grasp.HEIGHT_GOAL)
     grasp=evaluate(m,rig,hold) if not lesson or lesson['goal']=='lift' else None
     if lesson:return lessons.score_poses(lesson,goals,grasp)
     return grasp
@@ -242,7 +248,7 @@ def cpu_batch(scene,second,params,lesson=None,live=None,record=False,layout=None
     trial,paths=start_batch(scene,second,params,lesson,live,record,layout,adjustments)
     if not trial.detected:return attach_paths([dict(ok=False,score=-1.,measured=False) for _ in params],paths)
     m,rig,d,ctrl=trial.model,trial.rig,trial.world,trial.commands
-    live=motion_frames(trial,live)
+    live=motion_frames(trial,live,lesson)
     if ball_grasp.matches(lesson):
         results=[ball_grasp.episode(m,rig,d,p,live,record=paths[i] if paths is not None else None)[0] for i,p in enumerate(params)]
         return attach_paths(results,paths)
@@ -271,7 +277,7 @@ def gpu_batch(scene,second,params,lesson=None,live=None,record=False,layout=None
     trial,paths=start_batch(scene,second,params,lesson,live,record,layout,adjustments)
     if not trial.detected:return attach_paths([dict(ok=False,score=-1.,measured=False) for _ in params],paths)
     m,rig,d,ctrl=trial.model,trial.rig,trial.world,trial.commands
-    live=motion_frames(trial,live)
+    live=motion_frames(trial,live,lesson)
     with wp.ScopedDevice('cuda:0'):
         gm=gpu_model(m)
         gd=mw.put_data(m,d,nworld=len(params),nconmax=192,njmax=768)

@@ -12,11 +12,12 @@ class ProgressPlot(QWidget):
     curve = QColor('#6dc1f6')
     record = QColor('#ffc36e')
 
-    def __init__(self, rows, spatial, direction, parent=None):
+    def __init__(self, rows, spatial, direction, parent=None, *, height=False):
         super().__init__(parent)
         self.setMinimumSize(330,195)
         self.setAccessibleName('Progression chronologique des essais')
         self.rows = rows
+        self.height_metric=height
         self.spatial = spatial
         self.direction = direction
         self.best = []
@@ -62,6 +63,7 @@ class ProgressPlot(QWidget):
         area=QRectF(left,42,max(1,self.width()-left-22),max(1,self.height()-82))
         p.setPen(self.ink)
         label=('Distance finale (cm)  '+('↓' if self.direction=='min' else '↑')) if self.spatial else 'Score de l’essai  ↑'
+        if self.height_metric:label='Hauteur tenue (cm)  ↑'
         p.drawText(QRectF(12,4,area.width(),26),Qt.AlignLeft|Qt.AlignVCenter,label)
         p.setPen(self.record)
         p.drawText(QRectF(0,4,self.width()-16,26),Qt.AlignRight|Qt.AlignVCenter,'─  Record')

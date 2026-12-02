@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (QDialog,QHBoxLayout,QVBoxLayout,QListWidget,QList
 import json
 from progress_plot import ProgressPlot
 import spatial_goal
+import free_grasp
 from physics import SCENES
 from trial_history import result_text
 
@@ -20,7 +21,8 @@ class TrialBrowser(QDialog):
         rows=history.series(key)
         _,action=history.action(key)
         spatial=spatial_goal.matches(action)
-        self.plot=ProgressPlot(rows,spatial,action['objective']['direction'] if spatial else None)
+        height=bool(action and action.get('goal')==free_grasp.HEIGHT_GOAL)
+        self.plot=ProgressPlot(rows,spatial or height,action['objective']['direction'] if spatial else 'max',height=height)
         self.plot.replay.connect(self.replay_number)
         layout.addWidget(self.plot,2)
         if len(rows)>100:

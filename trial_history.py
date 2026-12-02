@@ -6,6 +6,7 @@ import sqlite3
 import zlib
 import numpy as np
 import spatial_goal
+import free_grasp
 
 BUILTIN = 'builtin:grasp'
 BUILTIN_NAME = 'Prise du cube · séquence fournie'
@@ -19,6 +20,8 @@ def action_key(item, avoid=False):
 def result_text(row, lesson):
     if not row['measured']:
         return 'Cible introuvable'
+    if lesson and lesson.get('goal')==free_grasp.HEIGHT_GOAL:
+        return 'Hauteur tenue · '+spatial_goal.format_distance(row['score']) if row['ok'] else 'Prise non maintenue'
     if spatial_goal.matches(lesson):
         return spatial_goal.format_distance(row['score'])
     return ('Réussi' if row['ok'] else 'Raté') + f" · score {row['score']:.3f}"
@@ -102,7 +105,7 @@ class History:
                        (run['request'],key,key))
             db.execute('INSERT INTO runs(id,action,scene,second,lesson,request,layout,coaching) VALUES(?,?,?,?,?,?,?,?)',(run['session'],key,run['scene'],run['second'],
                        json.dumps(run['lesson']),run['request'],json.dumps(run.get('layout',{})),
-                       json.dumps({'notes':run.get('notes',''),'adjustments':run.get('adjustments',{})})))
+                       json.dumps({'model':run.get('model_name',''), 'interpreter':run.get('interpreter'), 'notes':run.get('notes',''),'adjustments':run.get('adjustments',{})})))
 
     def reserve(self,key,count):
         with self.db() as db:
