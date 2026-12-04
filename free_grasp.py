@@ -27,6 +27,42 @@ def matches(lesson):
     return spatial_goal.matches(lesson) or (lesson is not None and lesson.get('goal') in OBJECTIVES)
 
 
+def add_visual_fix(result, fix):
+    """Keep the wrist camera verdict alongside the motion and contact measurements."""
+    if not fix:
+        return result
+    result['visual_fix'] = fix.copy()
+    views = fix['views']
+    if fix['confirmed']:
+        verdict = 'Position de prise confirmée'
+    elif fix.get('disagreement'):
+        verdict = 'Les vues ne s’accordent pas sur la position'
+    elif fix['observations']:
+        verdict = 'Objet repéré, position à préciser'
+    elif fix.get('surface_seen'):
+        verdict = 'Zone de couleur repérée, position à préciser'
+    else:
+        verdict = {'balle':'Balle non détectée','cylindre':'Cylindre non détecté'}.get(fix.get('kind'),'Cube non détecté')
+    views_label = 'vue retenue' if views < 2 else 'vues retenues'
+    detail = f'{verdict} · {views} {views_label}'
+    spread = fix.get('spread_mm')
+    if views >= 2 and spread is not None:
+        detail += f' · dispersion {spread:.1f} mm'.replace('.', ',')
+    recall=fix.get('recall')
+    if recall and recall['reacquisitions']:
+        detail+=' · cible retrouvée après sa disparition'
+    prediction=fix.get('prediction')
+    if prediction is not None:
+        result['prediction']=prediction.copy()
+        chosen=prediction['decisions']
+        if chosen:
+            detail+=f' · {chosen} mouvement'+('s choisis' if chosen>1 else ' choisi')+' par prédiction'
+        if prediction['fallback']:
+            detail+=' · '+prediction['fallback']
+    result['detail'] = ' · '.join(filter(None, (result.get('detail'), detail)))
+    return result
+
+
 def interpret(text):
     kind, _ = resolve(text)
     if kind != 'grasp':
@@ -46,12 +82,12 @@ def grasp_proposal(offset=-.019, contact_z=.0175, closed=-.09):
     return proposal
 
 
-def candidate(rng, best, goal=GOAL):
-    if goal==HEIGHT_GOAL and (best is None or rng.random()<.45):
+def candidate(rng, best, goal=GOAL, explore_grip=False):
+    if not explore_grip and goal==HEIGHT_GOAL and (best is None or rng.random()<.45):
         proposal=grasp_proposal(rng.uniform(-.027,-.007),rng.uniform(.013,.026),rng.uniform(-.14,.035))
         proposal[10]=rng.uniform(-.6,1.)
         return proposal
-    if goal==GOAL and (best is None or rng.random()<.30):
+    if not explore_grip and goal==GOAL and (best is None or rng.random()<.30):
         return grasp_proposal(rng.uniform(-.027,-.007),rng.uniform(.013,.026),rng.uniform(-.14,.035))
     # Other goals can explore the four motor blocks without a predefined order.
     def draw(index):
@@ -81,17 +117,17 @@ def candidate(rng, best, goal=GOAL):
     return proposal
 
 
-def command_path(model, rig, data, params, visual_target, goal=GOAL):
+def command_path(model, rig, data, params, visual_target, goal=GOAL, explore_grip=False, hold_steps=HOLD):
     # Generic tabletop workspace, expressed relative to the selected object.
     # The motor layer handles IK and keeps the wrist pointing down.
     radial = rig.xy(visual_target) - [.0388353, 0]
     distance = np.linalg.norm(radial) + .0388353
     previous = data.ctrl[rig.a].copy()
     steps = BLOCKS * BLOCK_STEPS
-    commands = np.broadcast_to(data.ctrl, (steps + HOLD, model.nu)).copy()
+    commands = np.broadcast_to(data.ctrl, (steps + hold_steps, model.nu)).copy()
     blend = np.minimum(1, np.arange(1, BLOCK_STEPS + 1) / 85.)[:, None]
     phases=np.reshape(params,(BLOCKS,3))
-    ordered=rig.coaching.get('procedure')=='visual_grasp' or goal==HEIGHT_GOAL
+    ordered=rig.coaching.get('procedure')=='visual_grasp' or (goal==HEIGHT_GOAL and not explore_grip)
     if ordered:
         # Learn offsets, contact depth, closure and lift without permuting the requested phases.
         reach=float(np.clip(phases[1,0],-.82,.20))
@@ -103,12 +139,14 @@ def command_path(model, rig, data, params, visual_target, goal=GOAL):
         target[0] = -np.arctan2(radial[1], radial[0])
         # Finer resolution near the table, with a continuous range up to 10 cm.
         z = .012 + .093 * ((elevation + 1) / 2) ** 2
+        if explore_grip and goal==HEIGHT_GOAL and not ordered:
+            z=.012+.213*((elevation+1)/2)**2
         if ordered and index==3:
             z=(.065+.16*(elevation+1)/2) if goal==HEIGHT_GOAL else max(.07,z)
         radial_offset = .038 * reach
         if goal == spatial_goal.GOAL:
             radial_offset = reach * (.65 * distance if reach < 0 else .10)
-        target = rig.solve(target, distance + radial_offset, z, np.pi / 2)
+        target = rig.solve(target, distance + radial_offset, z + visual_target[2] - .014, np.pi / 2)
         target[5] = -.14 + (grip + 1) * .68
         start = index * BLOCK_STEPS
         commands[start:start + BLOCK_STEPS, rig.a] = previous + (target - previous) * blend
@@ -147,21 +185,29 @@ def evaluate_displacement(model, rig, paths, origin):
     return results
 
 
-def evaluate(model, rig, paths, height_goal=False):
+def evaluate(model, rig, paths, height_goal=False, explore_grip=False, hold_samples=HOLD//SAMPLE):
     cube_geom = model.geom('cube').id
     pads = [model.geom(rig.prefix + name).id for name in
             ('gripper_pad', 'moving_jaw_so101_v1_pad')]
     data = rig.probe
     results = []
-    for path in paths:
+    for trial_index,path in enumerate(paths):
+        closing_sample=None
+        closing_error=None
+        if hasattr(rig,'close_blocks'):
+            block=rig.close_blocks[trial_index]
+            if block is not None:closing_sample=(block+1)*BLOCK_STEPS//rig.sample_stride-1
         peak_nearness = 0.
         peak_grasp = 0.
         held = []
         heights=[]
-        for qpos in path:
+        for sample_index,qpos in enumerate(path):
             data.qpos[:] = qpos
             mj.mj_fwdPosition(model, data)
             cube = data.geom_xpos[cube_geom]
+            if sample_index==closing_sample:
+                middle=data.geom_xpos[pads,:2].mean(axis=0)
+                closing_error=float(np.linalg.norm(middle-cube[:2])*1000.)
             distances = np.linalg.norm(data.geom_xpos[pads] - cube, axis=1)
             nearness = np.exp(-max(distances) / .025)
             peak_nearness = max(peak_nearness, nearness)
@@ -174,8 +220,23 @@ def evaluate(model, rig, paths, height_goal=False):
             peak_grasp = max(peak_grasp, .24 * count + nearness + (height if count == 2 else 0))
             heights.append(float(cube[2]))
             held.append(count == 2 and cube[2] >= (.017 if height_goal else .044))
-        tail = held[-HOLD // SAMPLE:]
+        tail = held[-hold_samples:]
         score = peak_nearness + peak_grasp + 2 * np.mean(tail)
         if height_goal:score=min(heights[-len(tail):]) if all(tail) else 0.
-        results.append({'ok': bool(all(tail)), 'score': round(float(score), 6)})
+        result={'ok': bool(all(tail)), 'score': round(float(score), 6)}
+        if hasattr(rig,'camera_error_mm'):
+            result['vision_calibrated']=rig.calibrated
+            result['measurements']={'camera_xy_mm':rig.camera_error_mm}
+            outcome='Cube tenu' if result['ok'] else 'Prise manquée'
+            camera='caméra calibrée' if rig.calibrated else 'caméra'
+            detail=f'{outcome} · écart {camera} {rig.camera_error_mm:.1f} mm'
+            if closing_error is not None:
+                result['measurements']['finger_xy_at_close_mm']=closing_error
+                detail+=f' · écart à la fermeture {closing_error:.1f} mm'
+            else:detail+=' · aucune fermeture'
+            result['detail']=detail.replace('.',',')
+        if height_goal and explore_grip and not result['ok']:
+            result['progress']=float(peak_grasp+np.mean(held))
+        add_visual_fix(result, getattr(rig, 'last_visual_fix', None))
+        results.append(result)
     return results

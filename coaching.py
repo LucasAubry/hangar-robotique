@@ -1,7 +1,23 @@
 """Bounded adjustments interpreted from the optional written training notes."""
 import numpy as np
 
-STAGES={'approach':'Approche du cube','align':'Mise en position','close_jaw':'Fermeture de la pince','lift_cube':'Levée du cube','hold_cube':'Maintien'}
+STAGES={'retry_action':'Nouvelle tentative','search_obstacle':'Recherche de l’objet à éviter','predict_move':'Mouvement choisi par prédiction','recall_target':'Recherche depuis la dernière observation','confirm_view':'Vérification sous un autre angle','approach':'Approche du cube','align':'Mise en position','close_jaw':'Fermeture de la pince','lift_cube':'Levée du cube','hold_cube':'Maintien'}
+STAGES.update({
+    'world_watch':'Anticipation du mouvement','world_push':'Poussée','world_approach':'Approche de l’objet',
+    'plan_grasp':'Analyse de la scène et du trajet',
+    'open_jaw':'Ouverture de la pince', 'joint_move':'Rotation de l’articulation',
+    'move_hand':'Déplacement de la pince', 'pick_object':'Prise de l’objet',
+    'raise_object':'Levée de l’objet', 'place_object':'Dépôt de l’objet',
+    'goal_pose':'Recherche de la meilleure position', 'wait_action':'Attente demandée',
+    'hold_object':'Maintien de l’objet', 'hold_pose':'Maintien de la position',
+    'follow_pose':'Mouvement vers la pose', 'ball_approach':'Approche de la balle',
+    'ball_align':'Alignement sur la balle', 'ball_raise':'Levée de la balle',
+    'look_blue':'Recherche du cube bleu', 'look_red':'Recherche du cube rouge',
+    'look_ball':'Recherche de la balle', 'look_cylinder':'Recherche du cylindre',
+})
+
+SEARCH_STAGES={'bleu':'look_blue','rouge':'look_red','balle':'look_ball','cylindre':'look_cylinder'}
+
 OPTIONS = {'procedure':('visual_grasp','find_first'),'opening':('wide','normal'), 'closing':('tight','loose','normal'),
            'speed':('slow','normal'), 'search':('left','right','front','normal')}
 

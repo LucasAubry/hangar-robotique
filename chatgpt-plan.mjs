@@ -26,10 +26,11 @@ async function run(command){
   if(!session.sharing)throw new Error('Ouvre Machines et réglages → Continuer avec ChatGPT et autorise l’utilisation de ton abonnement.');
   const chunks=[];
   for await (const chunk of process.stdin)chunks.push(chunk);
-  const {packet,rules,schema,preferred}=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const {packet,rules,schema,preferred,explicit}=JSON.parse(Buffer.concat(chunks).toString('utf8'));
   const models=await client.listModels();
   const model=[preferred,'gpt-6.2','gpt-6.1','gpt-6','gpt-5.5'].find(id=>models.some(m=>m.slug===id))??models[0]?.slug;
   if(!model)throw new Error('Aucun modèle disponible pour cette connexion ChatGPT.');
+  if (explicit && model !== preferred) throw new Error('Modèle ChatGPT indisponible pour ce compte · ' + preferred);
   const answer=await client.streamResponse({model,input:JSON.stringify(packet),instructions:rules+'\nReturn exactly one JSON object matching this schema. '+JSON.stringify(schema)});
   const plan=JSON.parse(answer.text.trim());
   return {...plan,model};

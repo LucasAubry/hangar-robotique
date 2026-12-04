@@ -8,28 +8,32 @@ import wrist_vision as vision
 GOAL='hold_ball'
 ID='instruction:tenir-balle:v1'
 NAME='Attraper la balle'
+HEIGHT_GOAL='maximize_held_ball_height'
+HEIGHT_ID='instruction:hauteur-balle:v1'
+OBJECTIVES={GOAL:(ID,NAME),HEIGHT_GOAL:(HEIGHT_ID,'Lever la balle le plus haut possible')}
+LIFT_RANGE=(.065,.225)
 RADIUS=.019
 BOUNDS=np.array([[-.028,.012],[.012,.042],[-.16,.52]])
 DURATIONS=(95,125,110,155,250)
 
 
-def path(m,rig,d,target,params):
-    offset,height,grip=params
+def path(m,rig,d,target,params,hold_steps=DURATIONS[-1]):
+    offset,height,grip=params[:3]
     axis=rig.xy(target)-[.0388353,0]
     reach=np.linalg.norm(axis)+.0388353+offset
     q=d.ctrl[rig.a].copy()
     q[0]=-np.arctan2(axis[1],axis[0])
     def at(z,g):
-        t=rig.solve(q,reach,z,np.pi/2)
+        t=rig.solve(q,reach,z+target[2]-RADIUS,np.pi/2)
         t[5]=g
         return t
     approach=at(.088,1.3)
     descend=at(height,1.3)
     close=descend.copy();close[5]=grip
-    lift=at(.092,grip)
+    lift=at(params[3] if len(params)==4 else .092,grip)
     previous=d.ctrl[rig.a].copy()
     commands=[]
-    for end,n in zip((approach,descend,close,lift,lift),DURATIONS):
+    for end,n in zip((approach,descend,close,lift,lift),(*DURATIONS[:-1],hold_steps)):
         weight=np.minimum(1,np.arange(1,n+1)/(.75*n))[:,None]
         block=np.tile(d.ctrl,(n,1))
         block[:,rig.a]=previous+(end-previous)*weight
@@ -45,12 +49,12 @@ def trajectories(m,d,commands):
     return states[:,:,1:1+m.nq]
 
 
-def outcome(m,rig,samples):
+def outcome(m,rig,samples,hold_steps=DURATIONS[-1],stride=10):
     ball=m.geom('ball_surface').id
     pads={m.geom(rig.prefix+n).id for n in ('gripper_pad','moving_jaw_so101_v1_pad')}
     probe=rig.probe
     held=[]
-    for q in samples[-250::10]:
+    for q in samples[-hold_steps::stride]:
         probe.qpos[:]=q
         mj.mj_fwdPosition(m,probe)
         contacts={b if a==ball else a for a,b in probe.contact.geom if ball in (a,b)}
@@ -61,7 +65,7 @@ def outcome(m,rig,samples):
     return bool(all(held)),score
 
 
-def visible_ball(rgb,m,d,rig,table_only=False):
+def visible_ball(rgb,m,d,rig):
     """Estimate a sphere center from its colored silhouette and known diameter."""
     red,green,blue=rgb.astype(np.int16).transpose(2,0,1)
     mask=(red>45)&(red>2*green)&(red>3*blue)&(green>1.25*blue+2)
@@ -90,12 +94,17 @@ def visible_ball(rgb,m,d,rig,table_only=False):
         direction=axis+mid[0]*ex+mid[1]*ey;direction/=np.linalg.norm(direction)
         angular_radius=(span.mean()+1/focal)/2
         center=origin+rotation@direction*(RADIUS*np.sqrt(1+angular_radius**2)/angular_radius)
-        if table_only:
-            if abs(center[2]-RADIUS)>.008 or (rotation@direction)[2]>=-.03:continue
-            ray=rotation@direction
-            center=origin+ray*((RADIUS-origin[2])/ray[2])
         points.append(center)
     return points[0] if len(points)==1 else None
+
+
+def height_candidate(rng,best):
+    grip=candidate(rng,(best[0],best[1][:3]) if best else None)
+    if best and rng.random()<.7:
+        lift=float(np.clip(best[1][3]+rng.gauss(0,.022),*LIFT_RANGE))
+    else:
+        lift=rng.uniform(*LIFT_RANGE)
+    return [*grip,lift]
 
 
 def candidate(rng,best):
@@ -111,22 +120,31 @@ def compare(m,rig,d,target,previous):
                         for z in (RADIUS*.82,RADIUS*1.1,RADIUS*1.4)
                         for g in (-.08,.04,.12,.20)])
     proposals=np.clip(proposals,*BOUNDS.T)
-    commands=[path(m,rig,d,target,p) for p in proposals]
+    if len(previous)==4:proposals=np.column_stack((proposals,np.full(len(proposals),previous[3])))
+    # This private prediction contains the robot, its known work surface and
+    # the ball located by wrist RGB. Unobserved obstacles cannot score a grasp.
+    variant=copy.copy(m)
+    root=variant.body_rootid[variant.body(rig.prefix+'base').id]
+    include=variant.body_rootid[variant.geom_bodyid]==root
+    include[[variant.geom('table').id,variant.geom('ball_surface').id]]=True
+    variant.geom_contype[~include]=0
+    variant.geom_conaffinity[~include]=0
+    state=mj.MjData(variant)
+    dofs=variant.jnt_dofadr[variant.actuator_trnid[rig.a,0]]
+    state.qpos[rig.q]=d.qpos[rig.q]
+    state.qvel[dofs]=d.qvel[dofs]
+    state.ctrl[rig.a]=d.ctrl[rig.a]
+    address=variant.jnt_qposadr[variant.body('ball').jntadr[0]]
+    state.qpos[address:address+3]=target
+    mj.mj_forward(variant,state)
+    trial_rig=type(rig)(variant,bool(rig.prefix))
+    trial_rig.coaching=rig.coaching
+    commands=[path(variant,trial_rig,state,target,p) for p in proposals]
     grades=[]
     for friction in (.55,1.1):
-        variant=copy.copy(m)
         for name in ('ball_surface',rig.prefix+'gripper_pad',rig.prefix+'moving_jaw_so101_v1_pad'):
             variant.geom(name).friction[0]=friction
-        # The counterfactual starts from the observed position on the table.
-        state=mj.MjData(variant)
-        state.qpos[:]=d.qpos;state.ctrl[:]=d.ctrl;state.qvel[:]=d.qvel
-        joint=variant.body('ball').jntadr[0]
-        address=variant.jnt_qposadr[joint]
-        state.qpos[address:address+3]=target
-        state.qvel[variant.jnt_dofadr[joint]:variant.jnt_dofadr[joint]+6]=0
-        mj.mj_forward(variant,state)
         simulated=trajectories(variant,state,commands)
-        trial_rig=type(rig)(variant,bool(rig.prefix))
         grades.append([outcome(variant,trial_rig,q)[1] for q in simulated])
     grades=np.asarray(grades)
     utility=grades.min(axis=0)+.25*grades.mean(axis=0)
@@ -158,7 +176,7 @@ class Watch:
         return 'ball_hold' if all(v is not False for v in self.tail) else 'ball_missed'
 
 
-def episode(model,rig,initial,params,notify=None,replay=False,record=None):
+def episode(model,rig,initial,params,notify=None,replay=False,record=None,hold_seconds=0,retry=True):
     """One visible run, including one autonomous retry from the actual fallen position."""
     import time
     d=mj.MjData(model);mj.mj_copyData(d,model,initial)
@@ -167,9 +185,16 @@ def episode(model,rig,initial,params,notify=None,replay=False,record=None):
     step=0
     history=[]
     best_score=-1.
+    held_height=0.
     started=time.monotonic()
-    limit=2*(vision.MAX_SCAN+24+sum(DURATIONS))+160
+    hold_steps=round(hold_seconds/model.opt.timestep) if hold_seconds else DURATIONS[-1]
+    learned_view=getattr(rig,'predictive_model',None) is not None
+    beliefs={}
+    search_limit=vision.MAX_SCAN
+    limit=2*(search_limit+sum(DURATIONS[:-1])+hold_steps)+160
+    clock=getattr(rig,"clock",None)
     def frame(stage):
+        if clock:clock.set_stage(stage)
         if record is not None:
             sample=[max(1,step),d.qpos.round(7).tolist()]
             if record and record[-1][0]==sample[0]:record[-1]=sample
@@ -180,70 +205,92 @@ def episode(model,rig,initial,params,notify=None,replay=False,record=None):
     def advance(ctrl):
         nonlocal step
         d.ctrl[:]=ctrl
-        mj.mj_step(model,d)
+        if clock:clock.advance(model,d)
+        else:mj.mj_step(model,d)
         step+=1
         if replay:commands.append(d.ctrl.copy())
-    def observe(renderer,table):
+    def observe(renderer):
         mj.mj_forward(model,d);renderer.update_scene(d,camera=rig.camera)
-        return visible_ball(renderer.render(),model,d,rig,table)
+        rgb=renderer.render()
+        if 'balle' in beliefs:
+            import visual_dynamics
+            pixels=visual_dynamics.observe(rgb,'balle')
+            beliefs['balle'].update(pixels,d.qpos[rig.q],round(d.time/model.opt.timestep))
+        return visible_ball(rgb,model,d,rig)
+    def scan_frame(_,q,stage):
+        frame('ball_search' if stage=='search' else stage)
+        return True
     stage='ball_missing'
     physical=False
     with mj.Renderer(model,height=vision.HEIGHT,width=vision.WIDTH) as renderer:
-        for attempt in range(2):
-            last=None;target=None
-            for angle,n in ((d.ctrl[rig.a[0]],24),*vision.sweep(rig)):
-                pan=rig.a[0];initial_pan=d.ctrl[pan]
-                for i in range(n):
-                    ctrl=d.ctrl.copy();ctrl[pan]=initial_pan+(angle-initial_pan)*(i+1)/n
-                    advance(ctrl)
-                    if i%8==7:
-                        point=observe(renderer,True)
-                        if point is not None and last is not None and np.linalg.norm(point-last)<.003:
-                            target=(point+last)/2;break
-                        last=point
-                    if i%16==0:frame('ball_search')
-                if target is not None:break
+        for attempt in range(clock.limit if clock else 2):
+            if attempt and clock:clock.retries+=1
+            target,_=vision.scan(model,rig,d,scan_frame,pace=False,kind='balle',
+                                 advance=lambda:advance(d.ctrl),beliefs=beliefs)
             if target is None:
-                stage='ball_missing';frame(stage);break
+                stage='ball_missing';frame(stage)
+                if clock:continue
+                break
+            if mj.mj_name2id(model,mj.mjtObj.mjOBJ_GEOM,'ball_surface')<0:
+                stage='ball_unconfirmed';frame(stage);break
             if attempt:
                 frame('ball_compare')
                 used=compare(model,rig,d,target,used)
                 started=time.monotonic()-step*model.opt.timestep
+            phase_ends=np.cumsum(DURATIONS[:-1])
+            boundaries=set(phase_ends) if clock else set()
             trace=[];watch=Watch()
-            for i,ctrl in enumerate(path(model,rig,d,target,used)):
-                advance(ctrl);trace.append(d.qpos.copy())
+            for i,ctrl in enumerate(path(model,rig,d,target,used,hold_steps)):
+                advance(ctrl)
+                if i+1 in boundaries:clock.finish_motion(rig,d,lambda:advance(ctrl))
+                trace.append(d.qpos.copy())
                 if (i+1)%10==0 and i>=sum(DURATIONS[:3]):
-                    point=observe(renderer,False)
+                    point=observe(renderer)
                     watch.observe(point,d.site_xpos[rig.site],i>=sum(DURATIONS[:-1]))
-                if i%16==0:frame('ball_slip' if watch.slipped else 'ball_retry' if attempt else 'grasp')
-            physical,score=outcome(model,rig,np.asarray(trace))
+                if i%16==0:
+                    phase=sum(i>=end for end in phase_ends)
+                    frame('ball_slip' if watch.slipped else ('ball_approach','ball_align','close_jaw','ball_raise','ball_holding')[phase])
+            positions=np.asarray(trace)
+            physical,score=outcome(model,rig,positions,hold_steps,1 if hold_seconds else 10)
+            if len(params)==4 and physical:
+                address=model.jnt_qposadr[model.body('ball').jntadr[0]]
+                held_height=float(np.min(positions[-hold_steps:,address+2]))
             stage=watch.verdict()
             if stage=='ball_hold' and not physical:stage='ball_unconfirmed'
             best_score=score
             history.append(stage)
             frame(stage)
-            if stage not in ('ball_slip','ball_missed') or attempt:break
+            if clock:
+                if stage=='ball_hold':break
+            elif stage not in ('ball_slip','ball_missed') or attempt or not retry:break
             # Open and withdraw before seeking the ball again. Preserve its motion.
             begin=d.ctrl[rig.a].copy()
             home=begin.copy();home[5]=1.3
             for i in range(160):
                 ctrl=d.ctrl.copy();ctrl[rig.a]=begin+(home-begin)*min(1,(i+1)/140)
                 advance(ctrl)
-                if i%16==0:frame(stage)
+                if i%16==0:frame('ball_retry')
     result={'ok':stage=='ball_hold','score':float(best_score),'used':used,'events':history,'verdict':stage,'physical':bool(physical)}
+    if learned_view:
+        from free_grasp import add_visual_fix
+        add_visual_fix(result,rig.last_visual_fix)
+    if len(params)==4:
+        result.update(held_height=held_height,score=held_height if result['ok'] else 0.,
+                      progress=max(0.,best_score),measured=bool(history) or stage!='ball_missing')
     return result,commands
 
 
 def matches(lesson):
-    return lesson is not None and lesson.get('goal')==GOAL
+    return lesson is not None and lesson.get('goal') in OBJECTIVES
 
 
-def valid_params(values):
+def valid_params(values,goal=GOAL):
     p=np.asarray(values,dtype=float)
-    return p.shape==(3,) and bool(np.all((p>=BOUNDS[:,0])&(p<=BOUNDS[:,1])))
+    bounds=np.vstack((BOUNDS,LIFT_RANGE)) if goal==HEIGHT_GOAL else BOUNDS
+    return p.shape==(len(bounds),) and bool(np.all((p>=bounds[:,0])&(p<=bounds[:,1])))
 
 
-LABELS={'ball_search':'Recherche de la balle','ball_missing':'Balle non retrouvée',
+LABELS={'ball_timeout':'Durée maximale atteinte','ball_holding':'Maintien de la balle','ball_search':'Recherche de la balle','ball_missing':'Balle non retrouvée',
         'ball_slip':'Glissement observé','ball_compare':'Comparaison des prises dans MuJoCo',
         'ball_retry':'Nouvelle prise ajustée','ball_hold':'Balle tenue une seconde',
         'ball_uncertain':'Vue masquée · tenue à vérifier','ball_missed':'Balle non soulevée',

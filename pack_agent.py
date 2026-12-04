@@ -2,7 +2,7 @@ from pathlib import Path
 import zipfile
 root=Path(__file__).resolve().parent
 with zipfile.ZipFile(root/'Agent_Windows.zip','w',zipfile.ZIP_DEFLATED) as z:
-    for name in ['coaching.py','scene_objects.py','spatial_goal.py','worker.py','physics.py','lessons.py','free_grasp.py','instructions.py','wrist_vision.py','ball_grasp.py','windows_ui.py']:z.write(root/name,name)
+    for name in ['world_model.py','grasp_network.py','approach_network.py','motor_policy.py','depth_grasp.py','trajectory_model.py','trial_clock.py','visual_dynamics.py','vision_calibration.py','body_model.py','motion_plan.py','coaching.py','scene_objects.py','spatial_goal.py','worker.py','physics.py','lessons.py','free_grasp.py','instructions.py','wrist_vision.py','ball_grasp.py','windows_ui.py']:z.write(root/name,name)
     z.writestr('Connecter.cmd',(root/'windows_start.txt').read_text().replace('\n','\r\n'))
     for f in (root/'assets').rglob('*'):
         if f.is_file():z.write(f,str(f.relative_to(root)))

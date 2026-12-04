@@ -10,4 +10,4 @@ a=Analysis([str(src/'desktop.py')],pathex=[str(src)],binaries=collect_dynamic_li
 pyz=PYZ(a.pure)
 exe=EXE(pyz,a.scripts,[],exclude_binaries=True,name='Hangar Robotique',console=False)
 col=COLLECT(exe,a.binaries,a.datas,name='atelier-bundle')
-app=BUNDLE(col,name='Hangar Robotique.app',bundle_identifier='local.atelier.robotique',info_plist={'CFBundleShortVersionString':'2.3.1','CFBundleVersion':'18','NSHighResolutionCapable':True,'NSLocalNetworkUsageDescription':'Répartir les essais de simulation entre les ordinateurs que vous connectez.'})
+app=BUNDLE(col,name='Hangar Robotique.app',bundle_identifier='local.atelier.robotique',info_plist={'CFBundleShortVersionString':'2.37.0','CFBundleVersion':'69','NSHighResolutionCapable':True,'NSLocalNetworkUsageDescription':'Répartir les essais de simulation entre les ordinateurs que vous connectez.'})

@@ -40,6 +40,10 @@ def format_distance(value):
 
 
 def summary(run):
+    from motion_plan import compares_reach,reach_label,reach_sign
+    if compares_reach(run['lesson']):
+        if run['best'] is None:return 'Mesure en cours'
+        return f"{reach_label(run['lesson'])} · {run['best'][0]*reach_sign(run['lesson']):.2f} cm".replace('.',',')
     if not matches(run['lesson']):
         return f"{run['wins']} réussites"
     if run['best'] is None:

@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 import lessons
 import free_grasp
 import ball_grasp
+import motion_plan
 from physics import VERSION, SCENES, cpu_batch, gpu_batch
 
 def backend_for(choice):
@@ -32,7 +33,9 @@ class Client:
             c.request('POST',path,json.dumps(msg),{'Authorization':'Bearer '+self.key,'Content-Type':'application/json'})
             response=c.getresponse()
             if response.status!=200:raise ValueError('Invitation refusée ou agent incompatible')
-            return json.loads(response.read(32768))
+            size=int(response.getheader('Content-Length',0))
+            if not 0<size<=20_000_000:raise ValueError('Taille de la réponse du Mac incorrecte.')
+            return json.loads(response.read(size))
         finally:c.close()
 
 def run_agent(invite,choice='auto',stop=None,name=None,log=print):
@@ -44,11 +47,14 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print):
         try:poll(dict(identity,lane=lane),lane)
         except Exception as error:log('Canal interrompu · '+str(error))
     def poll(identity,lane):
-        running={'job':None}
+        running={'job':None,'cancelled':None}
         finished=threading.Event()
         def heartbeat():
             while not finished.wait(4) and not stop.is_set():
-                try:c.post('/pulse',dict(identity,claim=False,active_job=running['job']))
+                try:
+                    job=running['job']
+                    answer=c.post('/pulse',dict(identity,claim=False,active_job=job))
+                    if job and not answer.get('active'):running['cancelled']=job
                 except (OSError,http.client.HTTPException,ValueError):pass
         threading.Thread(target=heartbeat,daemon=True).start()
         try:
@@ -68,8 +74,10 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print):
                             extras.append(thread);thread.start()
                     lesson=task.get('lesson');lessons.validate(lesson)
                     if task['scene'] not in SCENES or not 1<=len(params)<=8:raise ValueError('Lot incorrect')
-                    if ball_grasp.matches(lesson):
-                        if len(params)!=1 or not ball_grasp.valid_params(params[0]):raise ValueError('Prise de balle incorrecte')
+                    if motion_plan.matches(lesson):
+                        if len(params)!=1 or not motion_plan.valid_params(params[0]):raise ValueError('Paramètres de séquence invalides')
+                    elif ball_grasp.matches(lesson):
+                        if len(params)!=1 or not ball_grasp.valid_params(params[0],lesson['goal']):raise ValueError('Prise de balle incorrecte')
                     elif free_grasp.matches(lesson):
                         if not all(len(p)==free_grasp.PARAM_COUNT and all(-1<=a<=1 for a in p) for p in params):raise ValueError('Commandes incorrectes')
                     elif lesson:
@@ -77,10 +85,18 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print):
                     elif not all(len(p)==2 and -.046<=p[0]<=.046 and .005<=p[1]<=.039 for p in params):raise ValueError('Prise incorrecte')
                     def send_frame(step,total,positions,stage=''):
                         if stop.is_set():return False
+                        if step==0 and not task.get('initial_frame'):return True
                         return c.post('/frame',dict(identity,job=task['id'],step=step,total=total,stage=stage,positions=positions.round(6).tolist()))['active']
                     log(f"Calcul de {len(params)} essais · {backend}")
                     running['job']=task['id'];pending=dict(identity,job=task['id'])
-                    try:pending['results']=compute(task['scene'],task['second'],params,lesson,send_frame if task.get('live') else None,record=bool(task.get('record')),layout=task.get('layout'),adjustments=task.get('adjustments'))
+                    try:
+                        pending['results']=compute(task['scene'],task['second'],params,lesson,send_frame if task.get('live') else None,record=bool(task.get('record')),layout=task.get('layout'),adjustments=task.get('adjustments'),initial_state=task.get('initial_state'),trial_seconds=task.get('trial_seconds',0),cancelled=lambda:stop.is_set() or running['cancelled']==task['id'])
+                        if not task.get('initial_frame'):
+                            for obs in pending['results']:
+                                path=obs.get('trajectory')
+                                if path and path[0][0]==0:
+                                    if len(path)>1:path.pop(0)
+                                    else:path[0][0]=1
                     except Exception as e:pending['error']=str(e);log('Erreur de calcul : '+str(e))
                 except (OSError,http.client.HTTPException) as e:
                     if last!='lost':log('Mac inaccessible · nouvelle tentative : '+str(e));last='lost'

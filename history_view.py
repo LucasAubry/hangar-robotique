@@ -3,8 +3,10 @@ from PySide6.QtWidgets import (QDialog,QHBoxLayout,QVBoxLayout,QListWidget,QList
                                QPushButton,QComboBox,QLabel)
 import json
 from progress_plot import ProgressPlot
+import motion_plan
 import spatial_goal
 import free_grasp
+import ball_grasp
 from physics import SCENES
 from trial_history import result_text
 
@@ -21,8 +23,10 @@ class TrialBrowser(QDialog):
         rows=history.series(key)
         _,action=history.action(key)
         spatial=spatial_goal.matches(action)
-        height=bool(action and action.get('goal')==free_grasp.HEIGHT_GOAL)
-        self.plot=ProgressPlot(rows,spatial or height,action['objective']['direction'] if spatial else 'max',height=height)
+        height=bool(action and action.get('goal') in (free_grasp.HEIGHT_GOAL,ball_grasp.HEIGHT_GOAL))
+        sign=motion_plan.reach_sign(action) if motion_plan.compares_reach(action) else 1
+        self.plot=ProgressPlot(rows,spatial or height,action['objective']['direction'] if spatial else 'max',height=height,score_sign=sign)
+        if motion_plan.compares_reach(action):self.plot.axis_title=motion_plan.reach_label(action)+' (cm)  '+('↓' if sign<0 else '↑')
         self.plot.replay.connect(self.replay_number)
         layout.addWidget(self.plot,2)
         if len(rows)>100:
@@ -60,7 +64,7 @@ class TrialBrowser(QDialog):
 
     def load(self,page):
         self.page=page
-        total=self.history.count(self.key)
+        total=self.history.count(self.key,ranked=self.order.currentIndex()==1)
         rows=self.history.page(self.key,page*self.size_per_page,self.size_per_page,self.order.currentIndex()==1)
         self.rows.clear()
         for row in rows:
