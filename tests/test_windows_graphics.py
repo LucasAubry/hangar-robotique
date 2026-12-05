@@ -63,6 +63,29 @@ class Graphics(unittest.TestCase):
                     run_with_graphics(lambda: gl_context.GLContext(32, 32))
         self.assertIs(gl_context.GLContext, original)
 
+    def test_framebuffer_retry_preserves_scene(self):
+        import mujoco as mj
+        from agent_windows.graphics import compatible_framebuffers
+
+        seen = []
+        def unsupported_multisampling(model):
+            seen.append(model.vis.quality.offsamples)
+            if seen[-1]:
+                raise mj.FatalError("Offscreen framebuffer is not complete, error 0x8cdd")
+            return "created"
+
+        model = mj.MjModel.from_xml_string("<mujoco/>")
+        create = compatible_framebuffers(unsupported_multisampling, mj.FatalError)
+        self.assertEqual(create(model), "created")
+        self.assertEqual(create(model), "created")
+        self.assertEqual(seen, [4, 0, 0])
+        self.assertEqual(model.vis.quality.offsamples, 4)
+
+        def unrelated(model):
+            raise mj.FatalError("Erreur de texture")
+        with self.assertRaisesRegex(mj.FatalError, "texture"):
+            compatible_framebuffers(unrelated, mj.FatalError)(model)
+
     def test_native_error_identifies_call(self):
         try:
             raise OSError("exception: access violation")
@@ -110,7 +133,7 @@ def simultaneous_images():
     def simulate(size):
         model = mj.MjModel.from_xml_string('<mujoco><worldbody><geom size=".1"/></worldbody></mujoco>')
         training_camera_buffers(model)
-        assert model.vis.quality.offsamples == 0
+        assert model.vis.quality.offsamples == 4
         data = mj.MjData(model)
         mj.mj_forward(model, data)
         height, width = size
@@ -144,3 +167,14 @@ if __name__ == "__main__":
         driver = ctypes.WinDLL(str(Path(mesa, "opengl32.dll")))
         assert len(run_with_graphics(simultaneous_contexts)) == 2
         run_with_graphics(simultaneous_images)
+
+        # The CI driver supports MSAA. Reject only the multisample request
+        # and let real Mesa allocate the fallback and produce all three images.
+        import mujoco as mj
+        native_context = mj.MjrContext
+        def single_sample_context(model, *args, **kwargs):
+            if model.vis.quality.offsamples:
+                raise mj.FatalError("Offscreen framebuffer is not complete, error 0x8cdd")
+            return native_context(model, *args, **kwargs)
+        with patch.object(mj, "MjrContext", single_sample_context):
+            run_with_graphics(simultaneous_images)

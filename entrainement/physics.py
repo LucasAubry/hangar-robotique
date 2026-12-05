@@ -30,7 +30,6 @@ def training_camera_buffers(model):
     from entrainement import world_model
     model.vis.global_.offwidth = max(wrist_vision.WIDTH, world_model.WIDTH)
     model.vis.global_.offheight = max(wrist_vision.HEIGHT, world_model.HEIGHT)
-    model.vis.quality.offsamples = 0
     return model
 
 

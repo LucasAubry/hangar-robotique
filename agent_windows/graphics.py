@@ -1,4 +1,5 @@
 """Keep GLFW window lifecycle calls on the Windows worker's main thread."""
+import copy
 import ctypes
 from concurrent.futures import Future, ThreadPoolExecutor
 from queue import Empty, Queue
@@ -19,8 +20,35 @@ def calculation_error(error):
     return f"{message} · {' → '.join(locations)}"
 
 
+def compatible_framebuffers(create_context, fatal_error):
+    """Retry unsupported offscreen formats without mutating a shared scene."""
+    single_sample = False
+
+    def create(model, *args, **kwargs):
+        nonlocal single_sample
+        if model is None or not model.vis.quality.offsamples:
+            return create_context(model, *args, **kwargs)
+        if not single_sample:
+            try:
+                return create_context(model, *args, **kwargs)
+            except fatal_error as error:
+                if "offscreen framebuffer is not complete, error 0x8cdd" not in str(error).lower():
+                    raise
+
+        # MuJoCo reads the model here to allocate and upload GL resources.
+        # The renderer and simulation both continue using the original model.
+        render_model = copy.copy(model)
+        render_model.vis.quality.offsamples = 0
+        context = create_context(render_model, *args, **kwargs)
+        single_sample = True
+        return context
+
+    return create
+
+
 def run_with_graphics(run, *args, **kwargs):
     import glfw
+    import mujoco as mj
     from mujoco.rendering.classic import gl_context
     from mujoco.glfw import GLContext
 
@@ -62,6 +90,8 @@ def run_with_graphics(run, *args, **kwargs):
                 on_main(glfw.destroy_window, window)
 
     original = gl_context.GLContext
+    original_context = mj.MjrContext
+    mj.MjrContext = compatible_framebuffers(original_context, mj.FatalError)
     gl_context.GLContext = WorkerContext
     try:
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -84,3 +114,4 @@ def run_with_graphics(run, *args, **kwargs):
                     glfw.poll_events()
     finally:
         gl_context.GLContext = original
+        mj.MjrContext = original_context
