@@ -340,6 +340,9 @@ class LiveView(QWidget):
             if r.get('practice'):
                 result_summary+=f" · Variantes réussies avec un même réglage {r['variant_passes']}/3"
             names = {p: manager.peers.get(p, {}).get('name', p) for p in r['allowed']}
+            gpu_stations=dict(r.get('gpu_stations',{}))
+            depth_training=any(s['op']=='pick_unknown' for s in (r['lesson'] or {}).get('steps',[]))
+            modes={p:manager.peers.get(p,{}).get('backend','') for p in names}
             frames = [f.copy() for f in r['frames'].values()]
             receipts = [f['presented'] for f in frames if 'presented' in f]
         if self.rate.text()!=rate:self.rate.setText(rate)
@@ -381,10 +384,11 @@ class LiveView(QWidget):
         else:
             capacity=self.limit
         if busy and self.focus_id is None:
-            # Keep each visible trial in its tile until it ends. When a slot
-            # opens, take a new trial instead of jumping to one already moving.
-            available=[(f,i) for f,i in rows if f.get('review') or
-                       (f['job'],i) not in self.background_trials]
+            # Prefer a new trial when a tile opens, then an already running
+            # background trial. Finished frames come after every active trial.
+            available=sorted(rows,key=lambda row: (
+                not row[0].get('review'),row[0]['job'] not in active_jobs,
+                (row[0]['job'],row[1]) in self.background_trials))
             keep={ (f['job'],i):(f,i) for f,i in available if f['job'] in active_jobs }
             if any(f.get('review') for f,i in available):
                 rows=available[:capacity]
@@ -433,7 +437,17 @@ class LiveView(QWidget):
         shared_reason=failures[0] if (self.focus_id is None and len(failures)>1 and
                                       len(set(failures))==1) else ''
         self.status.setVisible(not self.scene_only or not rows or bool(error))
-        self.status.setText(error or ' · '.join(filter(None,[activity,f'{count} / {limit} essais',result_summary.strip(' ·'),shared_reason]))+self.constraint)
+        stations=[]
+        if depth_training:
+            for peer,name in sorted(names.items()):
+                if selected and peer!=selected:continue
+                if peer in gpu_stations:mode='vision 3D confirmée sur '+gpu_stations[peer]
+                elif modes[peer].startswith('CUDA'):mode='CUDA à confirmer'
+                elif modes[peer].startswith('CPU') or peer=='local':mode='mode CPU'
+                else:mode='en attente de la machine'
+                stations.append(f"{name} · {mode}")
+        gpu=' · '.join(stations)
+        self.status.setText(error or ' · '.join(filter(None,[activity,f'{count} / {limit} essais',gpu,result_summary.strip(' ·'),shared_reason]))+self.constraint)
         report = '   ·   '.join(filter(None,[self.reading, next((f.get('adjustment') for f,_ in rows if f.get('adjustment')), '')]))
         self.visual_report.setText(report)
         self.visual_report.setVisible(not self.scene_only and self.focus_id is not None and bool(report))

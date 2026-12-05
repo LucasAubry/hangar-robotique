@@ -4,11 +4,13 @@ Application de bureau pour ouvrir des scènes MuJoCo, piloter un robot en simula
 
 ## Téléchargement Windows
 
-[Télécharger l’application Windows x64](https://github.com/LucasAubry/hangar-robotique/releases/download/securite-2.68.1/Agent_Windows.zip). Extrais tout le ZIP et ouvre **Hangar Robotique.exe**. Le ZIP contient Python et le réseau privé intégré. À la première allocation, laisse l’installation se terminer. Hangar conserve les composants dans ton profil Windows. Les allocations suivantes les réutilisent, même après une nouvelle extraction du ZIP. Le premier passage au GPU ou une mise à jour des composants peut demander un téléchargement.
+[Télécharger l’application Windows x64](https://github.com/LucasAubry/hangar-robotique/releases/latest/download/Agent_Windows.zip). Extrais tout le ZIP et ouvre **Hangar Robotique.exe**. Le ZIP contient Python et le réseau privé intégré. À la première allocation, laisse l’installation se terminer. Hangar conserve les composants dans ton profil Windows. Les allocations suivantes les réutilisent, même après une nouvelle extraction du ZIP. Le premier passage au GPU ou une mise à jour des composants peut demander un téléchargement.
 
 1. Sur le Mac, ouvre **Machines et réglages → Associer ce Mac**. Autorise Hangar dans le navigateur.
 2. Sur Windows, clique sur **Allouer**. La première fois, autorise le PC avec le même compte. Hangar mémorise l’association sur chaque appareil.
 3. Pour chaque entraînement, laisse les PC allumés avec l’agent ouvert. Sur le Mac, coche les machines disponibles et clique sur **Entraîner**. Le PC peut être alloué avant que le Mac soit en ligne. **Arrêter** libère ce PC.
+
+Pour « attrape le cube », choisis **GPU NVIDIA (CUDA)** sur le PC. Le Mac affiche **vision 3D confirmée sur CUDA** après le retour du calcul. Le compteur Windows distingue les essais en cours sur ce PC, les résultats envoyés depuis son allocation et l’avancement de la série. Sur le Mac, **Voir les essais en direct** affiche une sélection des essais actifs.
 
 La connexion utilise [Tailscale intégré à l’application](https://tailscale.com/docs/features/tsnet). Le Mac peut changer de réseau. Le calcul à distance demande un accès Internet sur chaque appareil. Les essais et le cerveau restent gérés par le Mac.
 

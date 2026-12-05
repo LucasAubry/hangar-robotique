@@ -30,7 +30,7 @@ from entrainement import free_grasp
 from entrainement import spatial_goal
 from entrainement import ball_grasp
 from entrainement.wrist_vision import survey, catalog_kind
-from application_mac.cluster import Coordinator,MAX_PARALLEL
+from application_mac.cluster import Coordinator
 from application_mac.brain_library import BrainLibrary
 from application_mac.body_discovery_ui import BodyDiscovery
 from application_mac.trial_history import action_key,result_text,BUILTIN_NAME
@@ -429,8 +429,9 @@ class App(QWidget):
         self.limit_label=QLabel('Maximum d’essais')
         self.parameter_pairs.append(row(self.limit_label,self.maximum))
         self.parallel=QSpinBox()
-        self.parallel.setRange(1,MAX_PARALLEL)
-        self.parallel.setValue(4)
+        self.parallel.setRange(0,2**31-1)
+        self.parallel.setSpecialValueText('Sans limite')
+        self.parallel.setValue(0)
         self.parallel.setAccessibleName('Essais simultanés')
         self.parameter_pairs.append(row(QLabel('Essais simultanés'),self.parallel))
         self.views=QSpinBox()
@@ -740,8 +741,9 @@ class App(QWidget):
         self.change()
         self.timer=QTimer(self);self.timer.setTimerType(Qt.PreciseTimer);self.timer.timeout.connect(self.tick);self.timer.start(40)
         self.panel=QTimer(self);self.panel.timeout.connect(self.refresh);self.panel.start(350)
-        for lane in range(4):
-            threading.Thread(target=self.local_loop,args=(lane,),daemon=True).start()
+        self.local_lanes={}
+        self.local_target=1
+        self.ensure_local_lanes(1)
         self.refresh()
 
         self.layout_mode=None
@@ -2199,12 +2201,9 @@ class App(QWidget):
         enabled={key for key,box in self.peers.items() if box.isChecked() and box.isEnabled()}
         if self.mac.isChecked():enabled.add('local')
         world=world_model.enabled(item)
-        if world:enabled={'local'}
         approach=approach_network.enabled(item)
-        if approach:enabled={'local'}
         neural=grasp_network.enabled(item)
         if neural:
-            enabled={'local'}
             try:grasp_network.correction(self.notes.toPlainText())
             except ValueError as error:
                 self.state.setText(str(error))
@@ -2303,7 +2302,7 @@ class App(QWidget):
             predictive_model=None
             if lessons.uses_predictive_vision(lesson):
                 _,predictive_model=self.brains.load_predictive(self.brain_id)
-            self.manager.start(self.key,self.rig.prefix=='b_',enabled,1 if single else limit,self.until.isChecked(),lesson,live,seed,self.views.value(),request or (item['name'] if item else BUILTIN_NAME),key,item,layout=layout,continuous_policy=self.brains.motor_policy(self.brain_id) if motor_policy.enabled(lesson) else None,learn_motor=partial(self.brains.learn_motor,self.brain_id) if motor_policy.enabled(lesson) else None,approach_policy=self.brains.approach_policy(self.brain_id) if approach else None,learn_approach=partial(self.brains.learn_approach,self.brain_id) if approach else None,parallel=1 if neural or world or approach else self.parallel.value(),sync_frames=live,world_policy=self.brains.world_policy(self.brain_id) if world else None,learn_world=partial(self.brains.learn_world,self.brain_id) if world else None,grasp_policy=self.brains.grasp_policy(self.brain_id) if neural else None,learn_grasp=partial(self.brains.learn_grasp,self.brain_id) if neural else None,notes=self.notes.toPlainText().strip(),adjustments=adjustments,interpreter=self.interpreter_revision(),model_name=getattr(self,'last_model',''),testing=single,motor_model=motor_model,vision_model=vision_model,predictive_model=predictive_model,learn_predictive=partial(self.brains.learn_predictive,self.brain_id),trial_seconds=self.trial_seconds.value(),room=self.layout_key(self.key),varied=self.vary.isChecked(),initial_state={name:getattr(self.d,name).tolist() for name in ('qpos','qvel','ctrl')} if world or single or self.vary.isChecked() or self.arm_prepared else None)
+            self.manager.start(self.key,self.rig.prefix=='b_',enabled,1 if single else limit,self.until.isChecked(),lesson,live,seed,self.views.value(),request or (item['name'] if item else BUILTIN_NAME),key,item,layout=layout,continuous_policy=self.brains.motor_policy(self.brain_id) if motor_policy.enabled(lesson) else None,learn_motor=partial(self.brains.learn_motor,self.brain_id) if motor_policy.enabled(lesson) else None,approach_policy=self.brains.approach_policy(self.brain_id) if approach else None,learn_approach=partial(self.brains.learn_approach,self.brain_id) if approach else None,parallel=self.parallel.value(),sync_frames=live,world_policy=self.brains.world_policy(self.brain_id) if world else None,learn_world=partial(self.brains.learn_world,self.brain_id) if world else None,grasp_policy=self.brains.grasp_policy(self.brain_id) if neural else None,learn_grasp=partial(self.brains.learn_grasp,self.brain_id) if neural else None,notes=self.notes.toPlainText().strip(),adjustments=adjustments,interpreter=self.interpreter_revision(),model_name=getattr(self,'last_model',''),testing=single,motor_model=motor_model,vision_model=vision_model,predictive_model=predictive_model,learn_predictive=partial(self.brains.learn_predictive,self.brain_id),trial_seconds=self.trial_seconds.value(),room=self.layout_key(self.key),varied=self.vary.isChecked(),initial_state={name:getattr(self.d,name).tolist() for name in ('qpos','qvel','ctrl')} if world or single or self.vary.isChecked() or self.arm_prepared else None)
             self.manager.run['object_catalog']=object_catalog
             self.manager.run['visual_positions_cm']=getattr(self,'language_request',{}).get('visual_positions_cm',{})
             self.stop_archive()
@@ -2322,8 +2321,18 @@ class App(QWidget):
             return True
         except (ValueError,sqlite3.Error) as e:
             self.count.setText(str(e));self.state.setText(str(e));return False
+    def ensure_local_lanes(self, count, occupied=0):
+        self.local_target=count
+        self.local_lanes={lane:t for lane,t in self.local_lanes.items() if t.is_alive()}
+        if len(self.local_lanes)>=count or len(self.local_lanes)>occupied:return
+        lane=next(i for i in range(count) if i not in self.local_lanes)
+        thread=threading.Thread(target=self.local_loop,args=(lane,),daemon=True)
+        try:thread.start()
+        except RuntimeError:return
+        self.local_lanes[lane]=thread
+
     def local_loop(self,lane):
-        while not self.exiting.is_set():
+        while lane<self.local_target and not self.exiting.is_set():
             job=self.manager.pulse('local','Ce Mac','CPU',lane=lane)
             if not job:self.exiting.wait(.12);continue
             try:
@@ -2354,6 +2363,12 @@ class App(QWidget):
                 QDesktopServices.openUrl(QUrl(self.allocation.url))
         with self.manager.lock:
             r=self.manager.run;busy=bool(r and r['active'])
+            local_count=1
+            if busy and 'local' in r['allowed'] and not r.get('draining'):
+                capacity=r['parallel'] or os.cpu_count() or 1
+                local_count=max(1,min(capacity,r['limit']-r['completed']))
+            occupied=sum(lease['peer']=='local' and 'review' not in lease for lease in r['leases'].values()) if busy else 0
+            self.ensure_local_lanes(local_count,occupied)
             if self.queued_feedback and not busy and r and self.queued_feedback==r['session']:
                 self.queued_feedback=None
                 self.feedback_limit=max(1,r['limit']-r['completed'])

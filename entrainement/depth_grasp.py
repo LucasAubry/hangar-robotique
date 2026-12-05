@@ -1,8 +1,95 @@
 """Model-free tabletop grasp observations from a calibrated wrist depth camera."""
+from contextvars import ContextVar
+from functools import lru_cache
+import threading
 import numpy as np
 import mujoco as mj
 
 from entrainement.wrist_vision import HEIGHT, WIDTH, VIEW_ANGLES, color_bounds, cube_component_pose, cube_from_faces
+
+
+# Set by a simulation worker for the duration of a camera-guided trial.
+depth_processor = ContextVar('depth_processor', default=None)
+_kernel_lock = threading.Lock()
+
+
+@lru_cache(maxsize=None)
+def _load_depth_kernels(device):
+    import warp as wp
+
+    @wp.kernel
+    def project_depth(depth: wp.array2d(dtype=wp.float32), mask: wp.array2d(dtype=wp.uint8),
+                      focal: wp.float64, rotation: wp.mat33d, origin: wp.vec3d, base: wp.vec3d,
+                      points: wp.array2d(dtype=wp.vec3d)):
+        row,col = wp.tid()
+        if mask[row,col] == wp.uint8(0):
+            return
+        z = wp.float64(depth[row,col])
+        x = (wp.float64(col) + wp.float64(.5) - wp.float64(depth.shape[1]) / wp.float64(2.)) / focal
+        y = (wp.float64(depth.shape[0]) / wp.float64(2.) - wp.float64(row) - wp.float64(.5)) / focal
+        world = rotation * wp.vec3d(x*z,y*z,-z) + origin
+        dx = world[0]-base[0]
+        dy = world[1]-base[1]
+        radius = wp.sqrt(dx*dx+dy*dy)
+        if world[2]>wp.float64(.003) and world[2]<wp.float64(.24) and radius>wp.float64(.08) and radius<wp.float64(.38):
+            points[row,col] = world
+
+    @wp.kernel
+    def bin_points(xy: wp.array(dtype=wp.vec2d), cell: wp.float64, x0: int, y0: int,
+                   stride: int, ids: wp.array(dtype=int), counts: wp.array(dtype=int)):
+        i = wp.tid()
+        x = int(wp.floor(xy[i][0]/cell)) - x0
+        y = int(wp.floor(xy[i][1]/cell)) - y0
+        x = wp.clamp(x,0,counts.shape[0]//stride-1)
+        y = wp.clamp(y,0,stride-1)
+        key = x*stride + y
+        ids[i] = key
+        wp.atomic_add(counts,key,1)
+
+    wp.load_module(module=project_depth.module, device=device)
+    return project_depth,bin_points
+
+
+class WarpDepth:
+    def __init__(self, device, on_used):
+        import warp as wp
+        self.wp = wp
+        self.device = wp.get_device(device)
+        self.on_used = on_used
+        self.views = 0
+        with _kernel_lock:
+            self.project_kernel,self.bin_kernel = _load_depth_kernels(str(self.device))
+
+    def project(self, depth, mask, focal, rotation, origin, base):
+        wp = self.wp
+        points = wp.zeros(depth.shape,dtype=wp.vec3d,device=self.device)
+        wp.launch(self.project_kernel,dim=depth.shape,device=self.device,inputs=[
+            wp.array(depth,dtype=wp.float32,device=self.device),
+            wp.array(mask,dtype=wp.uint8,device=self.device),focal,
+            wp.mat33d(*rotation.ravel()),wp.vec3d(*origin),wp.vec3d(*base[:3])],outputs=[points])
+        world = points.numpy()
+        row,col = np.nonzero(world[:,:,2])
+        self.views += 1
+        if self.on_used is not None:
+            self.on_used()
+            self.on_used = None
+        return row,col,world[row,col]
+
+    def footprint(self, points, cell):
+        wp = self.wp
+        xy = np.ascontiguousarray(points[:,:2],dtype=np.float64)
+        low = np.floor(xy.min(axis=0)/cell).astype(int)
+        high = np.floor(xy.max(axis=0)/cell).astype(int)
+        shape = high-low+1
+        # The observed workspace is bounded by the arm's reach.
+        counts = wp.zeros(int(shape.prod()),dtype=wp.int32,device=self.device)
+        ids = wp.empty(len(xy),dtype=wp.int32,device=self.device)
+        wp.launch(self.bin_kernel,dim=len(xy),device=self.device,inputs=[
+            wp.array(xy,dtype=wp.vec2d,device=self.device),cell,int(low[0]),int(low[1]),int(shape[1])],
+            outputs=[ids,counts])
+        occupied = np.flatnonzero(counts.numpy()>=2)
+        cells = np.column_stack(np.divmod(occupied,shape[1]))+low
+        return {tuple(cell):int(key) for cell,key in zip(cells,occupied)},ids.numpy()
 
 
 def surface_points(renderer, model, data, rig, arm_geoms, cube_color=None):
@@ -29,34 +116,43 @@ def surface_points(renderer, model, data, rig, arm_geoms, cube_color=None):
                 if cube_from_faces(box,mask,depth,model,data,rig.camera) is None:continue
             cubes[top:bottom, left:right] |= mask[top:bottom, left:right]
         visible &= cubes
+    focal = HEIGHT / (2 * np.tan(np.deg2rad(camera.fovy[0]) / 2))
+    processor = depth_processor.get()
+    if processor is not None:
+        _,_,points = processor.project(depth,visible,focal,data.cam_xmat[camera.id].reshape(3,3),
+                                       data.cam_xpos[camera.id],rig.base)
+        return points
     row, col = np.where(visible)
     z = depth[row, col]
-    focal = HEIGHT / (2 * np.tan(np.deg2rad(camera.fovy[0]) / 2))
     rays = np.column_stack(((col + .5 - WIDTH / 2) / focal, (HEIGHT / 2 - row - .5) / focal, -np.ones_like(z)))
     world = (rays * z[:, None]) @ data.cam_xmat[camera.id].reshape(3, 3).T + data.cam_xpos[camera.id]
     radius = np.linalg.norm(world[:, :2] - rig.base[:2], axis=1)
     return world[(world[:, 2] > .003) & (world[:, 2] < .24) & (radius > .08) & (radius < .38)]
 
 
-def clusters(points):
+def clusters(points,cell_size=.004):
     # Connect occupied 4-mm cells in the footprint. This leaves distinct
     # tabletop objects separate when projecting the wrist views together.
-    cell, counts = np.unique(np.floor(points[:, :2] / .004).astype(int), axis=0, return_counts=True)
-    occupied = {tuple(x) for x in cell[counts >= 2]}
+    if not len(points):return
+    processor=depth_processor.get()
+    if processor is not None:
+        occupied,ids=processor.footprint(points,cell_size)
+    else:
+        cells,ids,counts=np.unique(np.floor(points[:,:2]/cell_size).astype(int),axis=0,return_inverse=True,return_counts=True)
+        occupied={tuple(cell):i for i,cell in enumerate(cells) if counts[i]>=2}
     while occupied:
-        stack = [occupied.pop()]
-        group = set(stack)
+        cell,index=occupied.popitem()
+        stack=[cell]
+        group=[index]
         while stack:
-            x, y = stack.pop()
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    neighbor = (x + dx, y + dy)
+            x,y=stack.pop()
+            for dx in (-1,0,1):
+                for dy in (-1,0,1):
+                    neighbor=(x+dx,y+dy)
                     if neighbor in occupied:
-                        occupied.remove(neighbor)
+                        group.append(occupied.pop(neighbor))
                         stack.append(neighbor)
-                        group.add(neighbor)
-        if len(group) >= 5:
-            yield points[[tuple(x) in group for x in np.floor(points[:, :2] / .004).astype(int)]]
+        if len(group)>=5:yield points[np.isin(ids,group)]
 
 
 def observe(episode, cube_color=None):

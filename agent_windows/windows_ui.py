@@ -63,6 +63,10 @@ class AgentWindow:
         self.manual.pack(side="left", padx=8)
         self.status = tk.StringVar(value="À l’arrêt")
         ttk.Label(frame, textvariable=self.status, wraplength=420).grid(sticky="w", pady=(12, 0))
+        self.progress = tk.StringVar()
+        self.progress_label = ttk.Label(frame,textvariable=self.progress,wraplength=460)
+        self.progress_label.grid(sticky="w")
+        self.progress_label.grid_remove()
         self.mac_label.grid_remove()
         self.mac.grid_remove()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -250,10 +254,16 @@ class AgentWindow:
             elif kind == "linked":
                 self.authorize.pack_forget()
                 self.status.set("PC alloué · en attente du Mac")
+            elif kind == "status" and value.startswith("Calcul sur ce PC · "):
+                if not self.cancel.is_set():
+                    self.progress.set(value)
+                    self.progress_label.grid()
             elif kind == "status":
                 if not self.cancel.is_set():
                     self.status.set(value)
             else:
+                self.progress.set("")
+                self.progress_label.grid_remove()
                 self.running = False
                 self.transport = None
                 self.authorize.pack_forget()

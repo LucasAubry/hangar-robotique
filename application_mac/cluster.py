@@ -22,7 +22,6 @@ from entrainement import free_grasp
 from entrainement import ball_grasp
 from entrainement import wrist_vision
 
-MAX_PARALLEL = 16
 
 
 class Coordinator:
@@ -33,7 +32,7 @@ class Coordinator:
         self.key=secrets.token_urlsafe(24)
         self.rng=random.Random()
 
-    def start(self,scene,second,allowed,limit,until,lesson=None,live=False,seed=None,views=2,request="",action=None,item=None,layout=None,parallel=4,notes='',adjustments=None,interpreter=None,model_name='',testing=False,initial_state=None,motor_model=None,vision_model=None,predictive_model=None,learn_predictive=None,trial_seconds=0,varied=False,room=None,grasp_policy=None,learn_grasp=None,world_policy=None,learn_world=None,sync_frames=False,approach_policy=None,learn_approach=None,continuous_policy=None,learn_motor=None):
+    def start(self,scene,second,allowed,limit,until,lesson=None,live=False,seed=None,views=2,request="",action=None,item=None,layout=None,parallel=0,notes='',adjustments=None,interpreter=None,model_name='',testing=False,initial_state=None,motor_model=None,vision_model=None,predictive_model=None,learn_predictive=None,trial_seconds=0,varied=False,room=None,grasp_policy=None,learn_grasp=None,world_policy=None,learn_world=None,sync_frames=False,approach_policy=None,learn_approach=None,continuous_policy=None,learn_motor=None):
         if type(trial_seconds) is not int or not 0<=trial_seconds<=300:raise ValueError("Durée d’essai incorrecte")
         adjustments=coaching.validate(adjustments)
         model=scene_model(scene,layout)
@@ -65,10 +64,8 @@ class Coordinator:
             job_lesson=dict(job_lesson,grasp_policy=grasp_policy,grasp_labels=labels,grasp_training=not testing)
         if continuous_policy is not None and motor_policy.enabled(lesson):
             job_lesson=dict(job_lesson,motor_policy=continuous_policy,motor_training=not testing)
-            parallel=1
         elif approach_policy is not None and approach_network.enabled(lesson):
             job_lesson=dict(job_lesson,approach_policy=approach_policy,approach_training=not testing)
-            parallel=1
         world=world_model.enabled(lesson)
         if world:
             job_lesson=dict(job_lesson,world_model=world_policy or world_model.snapshot(world_model.blank()),
@@ -100,7 +97,7 @@ class Coordinator:
                 if seed is None:raise ValueError('Paramètres de test manquants.')
                 action=None;limit=1;until=False
             if trial_seconds:frame_limit=round(trial_seconds*250)
-            run=dict(sync_frames=bool(sync_frames and live),trial_seconds=trial_seconds,job_lesson=job_lesson,initial_state=initial_state,testing=testing,frame_limit=frame_limit,model_name=model_name,interpreter=interpreter,notes=notes,adjustments=adjustments,parallel=max(1,min(MAX_PARALLEL,int(parallel))),layout=layout or {},nq=nq,active=True,action=action,session=secrets.token_hex(8),scene=scene,second=second,allowed=set(allowed),limit=limit,until=until and not spatial_goal.matches(lesson) and not motion_plan.compares_reach(lesson),stopped_on_success=False,best_trial=None,
+            run=dict(sync_frames=bool(sync_frames and live),trial_seconds=trial_seconds,job_lesson=job_lesson,initial_state=initial_state,testing=testing,frame_limit=frame_limit,model_name=model_name,interpreter=interpreter,notes=notes,adjustments=adjustments,parallel=max(0,int(parallel)),layout=layout or {},nq=nq,active=True,action=action,session=secrets.token_hex(8),scene=scene,second=second,allowed=set(allowed),limit=limit,until=until and not spatial_goal.matches(lesson) and not motion_plan.compares_reach(lesson),stopped_on_success=False,best_trial=None,
                           lesson=lesson,live=live,views=max(1,min(4,int(views))),request=request,frames={},display_id=0,correction=None,seed=seed,started=time.monotonic(),participated=set(),completed=0,issued=0,wins=0,best=None,best_ok=False,leases={},retry=deque(),counts={},error='',last_batch=None)
 
             run.update(angles=angles,angle_best=None,angle_index=angle_index,angles_done=angles_done,angle_series=series if angles else None)
@@ -114,6 +111,7 @@ class Coordinator:
             run.update(vote_key=vote_key,votes=votes,user_parent=preferred,user_high=-1.)
             run['learn_predictive']=learner
             if self.history and action:self.history.start(run,action,item)
+            run.update(waiters={},service={},busy_since={})
             self.run=run
 
     def stop(self):
@@ -135,7 +133,54 @@ class Coordinator:
             r['stopped_on_success']=True
             self.stop()
 
-    def pulse(self,peer,name,backend,claim=True,active_job=None,lane=0):
+    @staticmethod
+    def dispatch_capacity(r, peer, slot, now, available, batch):
+        # Only a lane that actually asked for work can reserve a turn.
+        waiters = r['waiters']
+        for waiting_slot, (_, seen) in list(waiters.items()):
+            if now - seen > 1.5:
+                del waiters[waiting_slot]
+        waiters[slot] = (peer, now)
+        if available <= 0:
+            return 0
+        capacity = min(available, batch)
+        others = {machine for machine, _ in waiters.values()} - {peer}
+        untried = r['allowed'] - r['participated']
+        if now - r['started'] < 1.5 and untried - {peer}:
+            if peer not in untried:
+                return 0
+            others.update(untried - {peer})
+        if not others:
+            return capacity
+        if available > len(others):
+            return min(capacity, available - len(others))
+        # Estimate trials per second of occupied machine time. Overlapping
+        # lanes share one clock, so extra cores and faster GPUs count naturally.
+        assigned = dict(r['counts'])
+        for lease in r['leases'].values():
+            machine = lease['peer']
+            assigned[machine] = assigned.get(machine, 0) + len(lease['params'])
+        rates = {machine: r['counts'][machine] / seconds
+                 for machine, seconds in r['service'].items()
+                 if seconds > 0 and r['counts'].get(machine)}
+        default = sum(rates.values()) / len(rates) if rates else 1.
+        def priority(machine):
+            return (machine in r['participated'],
+                    (assigned.get(machine, 0) + 1) / rates.get(machine, default))
+        # Never wait for an unobserved machine when there is just one trial.
+        if any(priority(machine) < priority(peer) for machine in others):
+            return 0
+        return 1
+
+    @staticmethod
+    def release_clock(r, peer, now):
+        start = r['busy_since'].pop(peer, None)
+        if start is not None:
+            r['service'][peer] = r['service'].get(peer, 0.) + max(0., now - start)
+        if any(lease['peer'] == peer and 'review' not in lease for lease in r['leases'].values()):
+            r['busy_since'][peer] = now
+
+    def pulse(self,peer,name,backend,claim=True,active_job=None,lane=0,cpu_lanes=False,progress=False,depth_done=False):
         with self.lock:
             now=time.monotonic()
             if peer not in self.peers and len(self.peers) >= 256:
@@ -146,10 +191,14 @@ class Coordinator:
                     raise ValueError('Trop de stations')
             self.peers[peer]=dict(name=name[:48],backend=backend[:80],seen=now)
             r=self.run
-            if not r or not r['active'] or peer not in r['allowed']:return {}
-            if type(lane) is not int or not 0 <= lane < 4:raise ValueError('Canal machine invalide')
+            if not r or peer not in r['allowed']:return {}
+            summary={}
+            if progress and not claim and lane==0:
+                summary['series_progress']={'session':r['session'],'completed':r['completed'],'limit':r['limit']}
+            if not r['active']:return summary
+            if type(lane) is not int or lane < 0:raise ValueError('Canal machine invalide')
             slot=(peer,lane) if lane else peer
-            if lane and 'CUDA' in backend and not ball_grasp.matches(r['lesson']):return {}
+            if lane and 'CUDA' in backend and not cpu_lanes and not ball_grasp.matches(r['lesson']):return {}
             if lane and peer not in r['participated']:return {}
             reviewing = any('review' in lease for lease in r['leases'].values())
             for key,lease in list(r['leases'].items()):
@@ -157,28 +206,36 @@ class Coordinator:
                 if lease['slot']==slot and active_job==key:lease['expiry']=now+30
                 elif (lease['peer']!='local' and lease['expiry']<now) or (lease['slot']==slot and claim and active_job!=key):
                     r['retry'].append((lease['params'],lease.get('variant'),lease['angle_index']));del r['leases'][key]
-            if not claim:return {'active':r['leases'].get(active_job, {}).get('slot') == slot}
+                    self.release_clock(r,lease['peer'],now)
+            # Older agents use the numeric hint; current agents also distinguish automatic sizing.
+            remaining=max(1,r['limit']-r['completed'])
+            lane_hint=min(r['parallel'] or remaining,remaining)
+            if not claim:
+                lease=r['leases'].get(active_job)
+                active=bool(lease and lease['slot']==slot)
+                if active and depth_done and backend.startswith('CUDA'):
+                    lease['depth_device']=backend[:80]
+                    r.setdefault('gpu_stations',{})[peer]=backend[:80]
+                return dict(summary,active=active,parallel=lane_hint,parallel_auto=not r['parallel'])
             if r.get('draining'):
                 if not r['leases']:self.stop()
                 return {}
             last=r['frames'].get(slot,{})
             if now<last.get('pause_until',0):return {}
             if reviewing or not claim or any(l['slot']==slot for l in r['leases'].values()):return {}
-            # Give every selected machine an opportunity to take an initial batch.
-            waiting=r['allowed']-r['participated']
-            if waiting and peer not in waiting and now-r['started']<4:return {}
             # Count individual worlds across every machine and lane. Reducing the
             # limit lets outstanding trials finish before granting more work.
             angle_index=r['angle_index']
             if r['angles'] and angle_index>=len(r['angles']):
                 self.stop_if_successful(r)
                 return {}
-            available=r['parallel']-sum(len(lease['params']) for lease in r['leases'].values())
-            if available<=0:return {}
-            capacity=min(available,8 if 'CUDA' in backend else 4)
-            if r['practice'] or r['trial_seconds'] or ball_grasp.matches(r['lesson']) or motion_plan.matches(r['lesson']):capacity=1
-            if waiting and now-r['started']<4:
-                capacity=min(capacity,max(1,available-len(waiting-{peer})))
+            outstanding=sum(len(lease['params']) for lease in r['leases'].values())
+            available=min(remaining,r['parallel'] or remaining)-outstanding
+            batch=8 if 'CUDA' in backend and not lane else 4
+            if r['practice'] or r['trial_seconds'] or ball_grasp.matches(r['lesson']) or motion_plan.matches(r['lesson']):
+                batch=1
+            capacity=self.dispatch_capacity(r,peer,slot,now,available,batch)
+            if not capacity:return {}
             variant=None
             if r['retry']:
                 pending,variant,retry_angle=r['retry'].popleft()
@@ -191,8 +248,6 @@ class Coordinator:
                     while angle_index in occupied:angle_index+=1
                     if angle_index>=len(r['angles']):return {}
                 size=min(capacity,r['limit']-r['issued'])
-                if waiting and now-r['started']<4:
-                    size=min(size,max(1,r['limit']-r['issued']-len(waiting-{peer})))
                 if size<=0:return {}
                 params=[]
                 parent=r['best'] or ((0.,r['seed']) if r['seed'] is not None else None)
@@ -220,6 +275,8 @@ class Coordinator:
                     params=[r['groups'][group_id]['params'][:]]
                     variant=(group_id,index)
                 r['issued']+=size
+            r['waiters'].pop(slot,None)
+            r['busy_since'].setdefault(peer,now)
             r['participated'].add(peer)
             job=secrets.token_hex(10)
             first=r['display_id']+1
@@ -262,7 +319,7 @@ class Coordinator:
             if peer=='local' and job_lesson and 'grasp_policy' in job_lesson:
                 r['grasp_activity']=dict(job=job,trial=first,policy=job_lesson['grasp_policy'],decision=None)
             r['display_id']+=len(params)
-            return dict(version=VERSION,initial_frame=True,trial_seconds=r['trial_seconds'],initial_state=state,adjustments=r['adjustments'],layout=layout,id=job,params=params,scene=r['scene'],second=r['second'],lesson=job_lesson,live=r['live'],record=bool(self.history and (r['action'] or r['votes']) and not r['live']))
+            return dict(version=VERSION,session=r['session'],parallel=lane_hint,parallel_auto=not r['parallel'],initial_frame=True,trial_seconds=r['trial_seconds'],initial_state=state,adjustments=r['adjustments'],layout=layout,id=job,params=params,scene=r['scene'],second=r['second'],lesson=job_lesson,live=r['live'],record=bool(self.history and (r['action'] or r['votes']) and not r['live']))
 
     def grasp_decision(self,job,signal,activity='grasp_activity'):
         with self.lock:
@@ -325,6 +382,12 @@ class Coordinator:
             if not r or not r['active']:return
             l=r['leases'].get(job)
             if not l or l['peer']!=peer:return
+            if peer!='local' and r['live'] and error in ('En attente du Mac','Reconnexion au Mac…'):
+                # Legacy agents report a temporary frame upload failure as a result.
+                r['retry'].append((l['params'],l.get('variant'),l['angle_index']))
+                del r['leases'][job]
+                self.release_clock(r,peer,time.monotonic())
+                return
             if error:
                 r['error']=str(error)[:250];r['active']=False;r['leases'].clear();return
             if len(results)!=len(l['params']):raise ValueError('Nombre de résultats incorrect')
@@ -359,6 +422,7 @@ class Coordinator:
                     frame['adjustment']=f"Hauteur {first[1]*1000:.0f} → {used[1]*1000:.0f} mm · Ouverture {math.degrees(first[2]):.0f} → {math.degrees(used[2]):.0f}°"
                 if results[0]['verdict']=='ball_uncertain' and r['live']:
                     l['review']=results
+                    self.release_clock(r,peer,time.monotonic())
                     frame['review']=True
                     return
             variant=l.get('variant')
@@ -407,6 +471,19 @@ class Coordinator:
                         next_angle+=1
                 obs['angles_done']=sorted(finished)
                 obs.update(grip_angle=l['grip_angle'],angle_series=r['angle_series'],next_angle=next_angle)
+            station=self.peers.get(peer,{})
+            for obs in results:
+                obs['station_name']=station.get('name',peer)
+                obs['station_backend']=station.get('backend','')
+                obs.pop('depth_device',None)
+                device=l.get('depth_device')
+                # Older CUDA agents include the receipt after their kernel returns.
+                backend=station.get('backend','')
+                if not device and backend.startswith('CUDA') and f'Vision 3D sur {backend} · ' in str(obs.get('detail','')):
+                    device=backend
+                if device:
+                    obs['depth_device']=device
+                    r.setdefault('gpu_stations',{})[peer]=device
             world_rows=results[0].pop('world_rows',None)
             transitions=results[0].pop('predictive_transitions',None)
             if self.history and r['action']:
@@ -484,6 +561,7 @@ class Coordinator:
                     frame['measures']=[abs(x['score']) if x.get('measured',True) else None for x in results]
                 frame['pause_until']=time.monotonic()+.80
             del r['leases'][job]
+            self.release_clock(r,peer,time.monotonic())
             for index,(p,obs) in enumerate(zip(l['params'],results)):
                 r['last_result']={k:v for k,v in obs.items() if k not in ('trajectory','user_vectors')}
                 score=float(obs['score']);r['wins']+=int(obs['ok']);r['completed']+=1
@@ -582,7 +660,7 @@ class Coordinator:
                     peer, msg = request_message(self.rfile.read(size), self.path, VERSION,
                                                 embedded or device_from_address is not None, device)
                     if self.path=='/pulse':
-                        result=manager.pulse(peer,msg['name'],msg['backend'],bool(msg.get('claim',True)),msg.get('active_job'),msg.get('lane',0))
+                        result=manager.pulse(peer,msg['name'],msg['backend'],bool(msg.get('claim',True)),msg.get('active_job'),msg.get('lane',0),msg.get('cpu_lanes') is True,msg.get('want_progress') is True,msg.get('depth_done') is True)
                     elif self.path=='/frame':
                         result={'active':manager.frame(peer,msg['job'],msg['step'],msg['total'],msg['positions'],msg.get('stage',''))}
                     elif self.path=='/result':
