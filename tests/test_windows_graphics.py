@@ -101,23 +101,34 @@ def verify_with_windows_mesa(components):
 def simultaneous_images():
     import mujoco as mj
     import numpy as np
-    ready = threading.Barrier(2, timeout=20)
+    from entrainement.physics import training_camera_buffers
+    from entrainement import wrist_vision, world_model
 
-    def simulate():
+    sizes = [(wrist_vision.HEIGHT, wrist_vision.WIDTH)] * 2 + [(world_model.HEIGHT, world_model.WIDTH)]
+    ready = threading.Barrier(len(sizes), timeout=20)
+
+    def simulate(size):
         model = mj.MjModel.from_xml_string('<mujoco><worldbody><geom size=".1"/></worldbody></mujoco>')
+        training_camera_buffers(model)
+        assert model.vis.quality.offsamples == 0
         data = mj.MjData(model)
         mj.mj_forward(model, data)
-        with mj.Renderer(model, height=32, width=32) as camera:
+        height, width = size
+        with mj.Renderer(model, height=height, width=width) as camera:
             ready.wait()
             camera.update_scene(data)
             rgb = camera.render()
             camera.enable_depth_rendering()
             depth = camera.render()
-            assert rgb.shape == (32, 32, 3) and np.isfinite(depth).all()
-            assert depth.shape == (32, 32) and depth.min() < depth.max()
+            camera.disable_depth_rendering()
+            camera.enable_segmentation_rendering()
+            labels = camera.render()
+            assert rgb.shape == (*size, 3) and np.ptp(rgb) > 0
+            assert depth.shape == size and np.isfinite(depth).all() and depth.min() < depth.max()
+            assert labels.shape == (*size, 2) and (labels[:, :, 0] >= 0).any()
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        trials = [pool.submit(simulate) for _ in range(2)]
+    with ThreadPoolExecutor(max_workers=len(sizes)) as pool:
+        trials = [pool.submit(simulate, size) for size in sizes]
         for trial in trials:
             trial.result()
 

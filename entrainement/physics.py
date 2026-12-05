@@ -24,17 +24,27 @@ TIMES=(90,110,110,130,260)
 HOLD=250
 VERSION=41
 
+def training_camera_buffers(model):
+    # The world camera has the largest training image. Spectator views resize
+    # their own MjrContext when the viewport is larger.
+    from entrainement import world_model
+    model.vis.global_.offwidth = max(wrist_vision.WIDTH, world_model.WIDTH)
+    model.vis.global_.offheight = max(wrist_vision.HEIGHT, world_model.HEIGHT)
+    model.vis.quality.offsamples = 0
+    return model
+
+
 @lru_cache(maxsize=4)
 def load(scene):
     if scene not in SCENES: raise ValueError('Scène inconnue')
-    return mj.MjModel.from_xml_path(str(ASSETS/(scene+'.xml')))
+    return training_camera_buffers(mj.MjModel.from_xml_path(str(ASSETS/(scene+'.xml'))))
 
 def scene_model(scene,layout=None):
     if scene not in SCENES:raise ValueError('Scène inconnue')
     edits=scene_objects.freeze(layout)
     scale=(layout or {}).get("scale",1.)
     if not any(edits) and scale==1.:return load(scene)
-    return scene_objects.compile_scene(str(ASSETS/(scene+'.xml')),*edits,scale)
+    return training_camera_buffers(scene_objects.compile_scene(str(ASSETS/(scene+'.xml')),*edits,scale))
 
 
 class Rig:
