@@ -44,8 +44,6 @@ class AgentWindow:
         self.mac_label.grid(sticky="w")
         self.mac = ttk.Combobox(frame, state="readonly", width=42)
         self.mac.grid(sticky="ew", pady=(4, 12))
-        self.mac_label.grid_remove()
-        self.mac.grid_remove()
         self.mac.bind("<<ComboboxSelected>>", self.choose_mac)
         ttk.Label(frame, text="Calcul sur ce PC").grid(sticky="w")
         self.backend = ttk.Combobox(frame, values=("CPU", "GPU NVIDIA (CUDA)"), state="readonly")
@@ -65,6 +63,8 @@ class AgentWindow:
         self.manual.pack(side="left", padx=8)
         self.status = tk.StringVar(value="À l’arrêt")
         ttk.Label(frame, textvariable=self.status, wraplength=420).grid(sticky="w", pady=(12, 0))
+        self.mac_label.grid_remove()
+        self.mac.grid_remove()
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self.update)
 
