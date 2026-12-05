@@ -1,0 +1,70 @@
+name: Vérifier le ZIP Windows publié
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version publiée
+        required: true
+        type: string
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  verifier:
+    runs-on: windows-latest
+    steps:
+      - name: Télécharger et vérifier le ZIP de cette version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          gh release download $env:VERSION -R $env:GITHUB_REPOSITORY -p Agent_Windows.zip -p SHA256SUMS.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-Content SHA256SUMS.txt).Split(' ')[0]
+          if ((Get-FileHash Agent_Windows.zip).Hash -ne $hash) { throw 'Empreinte du ZIP incorrecte' }
+          Expand-Archive Agent_Windows.zip -DestinationPath hangar
+      - name: Ouvrir la fenêtre et allouer deux fois avec les composants du ZIP
+        shell: pwsh
+        working-directory: hangar
+        run: |
+          & '.\Hangar Robotique.exe'
+          Start-Sleep 5
+          $gui = Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'Hangar Robotique*' }
+          if (-not $gui) { throw 'Fenêtre Windows absente' }
+          $gui | Stop-Process
+          @'
+          from agent_windows.windows_ui import AgentWindow
+          from agent_windows.components import cache_for
+          from pathlib import Path
+          import os, queue, subprocess, sys, threading
+          class Allocation:
+              transport = None
+              cancel = threading.Event()
+              network_lost = threading.Event()
+              events = queue.Queue()
+              installs = 0
+              workers = 0
+              def launch(self, args, invitation=None):
+                  if invitation is None:
+                      self.installs += 1
+                      subprocess.run([sys.executable, "-E", "-s", *args], check=True)
+                  else:
+                      self.workers += 1
+                      subprocess.run([sys.executable, "-E", "-s", *args, "--help"], check=True)
+          agent = Allocation()
+          for _ in range(2):
+              AgentWindow.run(agent, "session-de-test", "cpu")
+              while not agent.events.empty():
+                  status, detail = agent.events.get()
+                  assert status != "done" or not detail, detail
+          assert agent.installs == 1 and agent.workers == 2, (agent.installs, agent.workers)
+          sys.path.insert(0, str(cache_for("cpu")[1]))
+          import mujoco as m
+          model = m.MjModel.from_xml_string("<mujoco/>")
+          data = m.MjData(model)
+          m.mj_step(model, data)
+          assert data.time > 0
+          '@ | ./runtime/python.exe -
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
