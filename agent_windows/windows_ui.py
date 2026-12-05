@@ -24,6 +24,7 @@ class AgentWindow:
         self.root = root
         self.events = queue.Queue()
         self.cancel = threading.Event()
+        self.network_lost = threading.Event()
         self.process = None
         self.running = False
         self.closing = False
@@ -123,6 +124,7 @@ class AgentWindow:
         self.transport = Transport() if not invitation else None
         self.running = True
         self.cancel.clear()
+        self.network_lost.clear()
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
         self.mac.configure(state="disabled")
@@ -132,7 +134,7 @@ class AgentWindow:
         threading.Thread(target=self.run, args=(invitation, mode), daemon=True).start()
 
     def launch(self, args, invitation=None):
-        if self.cancel.is_set():
+        if self.cancel.is_set() or self.network_lost.is_set():
             return
         with subprocess.Popen(
             [PYTHON, *args], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -142,7 +144,7 @@ class AgentWindow:
         ) as process:
             self.process = process
             try:
-                if self.cancel.is_set():
+                if self.cancel.is_set() or self.network_lost.is_set():
                     process.terminate()
                 elif invitation:
                     process.stdin.write(invitation + "\n")
@@ -177,6 +179,7 @@ class AgentWindow:
             finally:
                 ready.set()
                 if session.get("error"):
+                    self.network_lost.set()
                     self.terminate_worker()
         try:
             if link:
