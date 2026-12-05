@@ -542,7 +542,11 @@ class Coordinator:
                     return
 
     def serve(self,folder,bind='0.0.0.0',advertise=None):
-        if self.server:return self.invite
+        if not self.server:
+            self.server, self.invite = self.listen(folder, bind, advertise, self.key)
+        return self.invite
+
+    def listen(self, folder, bind, advertise, token):
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes,serialization
         from cryptography.hazmat.primitives.asymmetric import ec
@@ -560,7 +564,7 @@ class Coordinator:
             def do_POST(self):
                 code=200;result={}
                 try:
-                    if not secrets.compare_digest(self.headers.get('Authorization',''),'Bearer '+manager.key):raise PermissionError
+                    if not secrets.compare_digest(self.headers.get('Authorization',''),'Bearer '+token):raise PermissionError
                     size=int(self.headers.get('Content-Length',0))
                     if not 0<size<=(20_000_000 if self.path=='/result' else 32768):raise ValueError
                     msg=json.loads(self.rfile.read(size))
@@ -582,9 +586,9 @@ class Coordinator:
             server.socket=tls.wrap_socket(server.socket,server_side=True)
             host=advertise or lan_address()
         except Exception:server.server_close();raise
-        self.server=server;self.invite=f"atelier://{host}:{server.server_port}/{cert.fingerprint(hashes.SHA256()).hex()}/{self.key}"
+        invite=f"atelier://{host}:{server.server_port}/{cert.fingerprint(hashes.SHA256()).hex()}/{token}"
         threading.Thread(target=server.serve_forever,daemon=True).start()
-        return self.invite
+        return server, invite
 
 def lan_address():
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:

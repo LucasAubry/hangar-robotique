@@ -38,8 +38,11 @@ class Client:
             return json.loads(response.read(size))
         finally:c.close()
 
-def run_agent(invite,choice='auto',stop=None,name=None,log=print):
-    stop=stop or threading.Event();c=Client(invite);backend,compute=backend_for(choice)
+def run_agent(invite,choice='auto',stop=None,name=None,log=print,mac=None):
+    from connexion.client import PairedClient
+    stop = stop or threading.Event()
+    c = PairedClient(mac, VERSION, Client) if mac else Client(invite)
+    backend, compute = backend_for(choice)
     identity=dict(version=VERSION,peer=uuid.uuid5(uuid.NAMESPACE_DNS,socket.gethostname()+str(uuid.getnode())).hex,name=name or socket.gethostname(),backend=backend)
     log('Connexion au Mac · '+backend)
     extras=[]
@@ -99,7 +102,7 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print):
                                     else:path[0][0]=1
                     except Exception as e:pending['error']=str(e);log('Erreur de calcul : '+str(e))
                 except (OSError,http.client.HTTPException) as e:
-                    if last!='lost':log('Mac inaccessible · nouvelle tentative : '+str(e));last='lost'
+                    if last!=str(e):log('En attente du Mac · '+str(e));last=str(e)
                     stop.wait(2)
         finally:finished.set()
     try:poll(identity,0)
@@ -110,5 +113,6 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--backend',choices=['auto','cpu','gpu'],default='auto')
+    parser.add_argument("--mac", help="Identifiant Tailscale du Mac associé")
     args=parser.parse_args()
-    run_agent(input('Collez l’invitation du Mac, puis Entrée : '),args.backend)
+    run_agent(None if args.mac else input('Invitation du Mac : '),args.backend,mac=args.mac)

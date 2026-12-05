@@ -22,3 +22,5 @@
 !/distribution/*.py
 !/distribution/*.spec
 !/distribution/*.sh
+!/connexion/
+!/connexion/*.py

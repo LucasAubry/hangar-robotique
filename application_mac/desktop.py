@@ -265,6 +265,9 @@ class App(QWidget):
         self.draft=None;self.saved_session=None
         self.body_session=None
         self.manager=Coordinator(self.history)
+        from connexion.hote import Host
+        from entrainement.physics import VERSION
+        self.allocation=Host(self.manager,self.tmp.name,VERSION)
         self.selected=None
         self.summary_version=None
         self.trace_play=None
@@ -688,7 +691,11 @@ class App(QWidget):
         self.mac=QCheckBox('Ce Mac · physique MuJoCo')
         self.mac.setChecked(True)
         self.targets.addWidget(self.mac)
-        v.addLayout(row(button('Connecter un ordinateur…',self.pair),button('Exporter l’agent Windows…',self.export)))
+        self.allocation_status=QLabel()
+        self.allocation_status.setWordWrap(True)
+        v.addWidget(self.allocation_status)
+        v.addLayout(row(button('Configurer Tailscale…',lambda:QDesktopServices.openUrl(QUrl('https://tailscale.com/download'))),button('Exporter l’agent Windows…',self.export)))
+        v.addWidget(button('Invitation réseau local…',self.pair))
         self.network=QLabel()
         self.network.setWordWrap(True)
         v.addWidget(self.network)
@@ -2327,6 +2334,7 @@ class App(QWidget):
                 self.manager.finish('local',job['id'],results)
             except Exception as e:self.manager.finish('local',job['id'],[],str(e))
     def refresh(self):
+        self.allocation_status.setText(self.allocation.message)
         with self.manager.lock:
             r=self.manager.run;busy=bool(r and r['active'])
             if self.queued_feedback and not busy and r and self.queued_feedback==r['session']:
@@ -2656,6 +2664,7 @@ class App(QWidget):
             reader=self.reader;self.reader=None;reader.kill();reader.waitForFinished(1000)
         self.exiting.set();self.manager.stop();self.timer.stop();self.panel.stop()
         self.brains.close()
+        self.allocation.close()
         if self.manager.server:self.manager.server.shutdown();self.manager.server.server_close()
         self.direct.close_renderer()
         if self.live:self.live.close()

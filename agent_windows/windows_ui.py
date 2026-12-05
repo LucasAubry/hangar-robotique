@@ -1,15 +1,22 @@
 """Fenêtre de contrôle du calcul sur ce PC."""
+import json
 import os
+import webbrowser
 from pathlib import Path
 import queue
 import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
+
+from connexion import reseau
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = Path(sys.executable).with_name("python.exe") if os.name == "nt" else sys.executable
+
+
+SETTINGS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Hangar Robotique" / "agent.json"
 
 
 class AgentWindow:
@@ -24,40 +31,109 @@ class AgentWindow:
         frame = ttk.Frame(root, padding=20)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
-        ttk.Label(frame, text="Invitation du Mac").grid(sticky="w")
-        self.invite = ttk.Entry(frame, show="•", width=48)
-        self.invite.grid(sticky="ew", pady=(4, 12))
+        try:
+            self.saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
+            if not isinstance(self.saved, dict):
+                self.saved = {}
+        except (OSError, ValueError):
+            self.saved = {}
+        self.nodes = []
+        self.discovery = False
+        ttk.Label(frame, text="Mac associé").grid(sticky="w")
+        self.mac = ttk.Combobox(frame, state="readonly", width=42)
+        self.mac.grid(sticky="ew", pady=(4, 12))
         ttk.Label(frame, text="Calcul sur ce PC").grid(sticky="w")
         self.backend = ttk.Combobox(frame, values=("CPU", "GPU NVIDIA (CUDA)"), state="readonly")
-        self.backend.current(0)
+        self.backend.current(1 if self.saved.get("gpu") else 0)
         self.backend.grid(sticky="ew", pady=(4, 14))
         bar = ttk.Frame(frame)
         bar.grid(sticky="w")
-        self.start_button = ttk.Button(bar, text="Démarrer", command=self.start)
+        self.start_button = ttk.Button(bar, text="Allouer", command=self.start)
         self.start_button.pack(side="left")
         self.stop_button = ttk.Button(bar, text="Arrêter", command=self.stop, state="disabled")
         self.stop_button.pack(side="left", padx=8)
+        options = ttk.Frame(frame)
+        options.grid(sticky="w", pady=(10, 0))
+        ttk.Button(options, text="Configurer Tailscale…",
+                   command=lambda: webbrowser.open(reseau.SETUP)).pack(side="left")
+        self.manual = ttk.Button(options, text="Invitation locale…", command=self.local)
+        self.manual.pack(side="left", padx=8)
         self.status = tk.StringVar(value="À l’arrêt")
         ttk.Label(frame, textvariable=self.status, wraplength=420).grid(sticky="w", pady=(12, 0))
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self.update)
 
-    def start(self):
+        self.scan()
+
+    def scan(self):
+        if not self.running and not self.discovery:
+            self.discovery = True
+            threading.Thread(target=self.discover, daemon=True).start()
+        self.root.after(5000, self.scan)
+
+    def discover(self):
+        try:
+            nodes = [(key, p.get("HostName") or key) for key, p in reseau.macs(reseau.status()).items()]
+            self.events.put(("macs", (sorted(nodes, key=lambda x: x[1]), "")))
+        except (OSError, ValueError) as exc:
+            self.events.put(("macs", ([], str(exc))))
+
+    def show_macs(self, nodes, error):
+        self.discovery = False
         if self.running:
             return
-        invitation = self.invite.get().strip()
-        if not invitation.startswith("atelier://"):
-            messagebox.showerror("Invitation du Mac", "Colle l’invitation depuis Machines → Connecter un ordinateur.")
+        index = self.mac.current()
+        chosen = self.nodes[index][0] if 0 <= index < len(self.nodes) else self.saved.get("mac")
+        if self.saved.get("mac") and all(n[0] != self.saved["mac"] for n in nodes):
+            nodes.append((self.saved["mac"], self.saved.get("name") or "Mac associé"))
+        self.nodes = nodes
+        self.mac.configure(values=[n[1] for n in nodes])
+        self.mac.set("")
+        index = next((i for i, n in enumerate(nodes) if n[0] == chosen), None)
+        if index is not None or len(nodes) == 1:
+            self.mac.current(index if index is not None else 0)
+        if error or not nodes:
+            self.status.set(error or "Aucun Mac sur ce compte Tailscale.")
+        elif self.status.get() in ("Recherche du Mac…", "Aucun Mac sur ce compte Tailscale.") or self.status.get().startswith(("Installe Tailscale", "Ouvre Tailscale")):
+            self.status.set("À l’arrêt")
+
+    def local(self):
+        invite = simpledialog.askstring("Réseau local", "Invitation copiée depuis le Mac", show="•", parent=self.root)
+        if invite:
+            if invite.strip().startswith("atelier://"):
+                self.start(invite.strip())
+            else:
+                messagebox.showerror("Réseau local", "Invitation incorrecte.")
+
+    def start(self, invitation=None):
+        if self.running:
             return
         mode = "cpu" if self.backend.current() == 0 else "gpu"
+        node = None
+        if not invitation:
+            index = self.mac.current()
+            if index < 0:
+                self.status.set("Choisis un Mac." if self.nodes else "Connecte Tailscale sur le Mac et ce PC.")
+                return
+            node, name = self.nodes[index]
+            self.saved.update(mac=node, name=name, gpu=mode=="gpu")
+            try:
+                SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+                temp = SETTINGS.with_suffix(f".{os.getpid()}.tmp")
+                temp.write_text(json.dumps(self.saved), encoding="utf-8")
+                temp.replace(SETTINGS)
+            except OSError as exc:
+                messagebox.showerror("Enregistrement du Mac", str(exc))
+                return
         self.running = True
         self.cancel.clear()
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
-        self.invite.configure(state="disabled")
+        self.mac.configure(state="disabled")
+        self.manual.configure(state="disabled")
         self.backend.configure(state="disabled")
         self.status.set("Préparation du calcul…")
-        threading.Thread(target=self.run, args=(invitation, mode), daemon=True).start()
+        threading.Thread(target=self.run, args=(invitation, mode, node), daemon=True).start()
 
     def launch(self, args, invitation=None):
         if self.cancel.is_set():
@@ -79,14 +155,14 @@ class AgentWindow:
                 for line in process.stdout:
                     if line.strip():
                         last_line = line.strip()
-                        if invitation:
+                        if invitation or "--mac" in args:
                             self.events.put(("status", last_line))
                 if process.wait() and not self.cancel.is_set():
                     raise RuntimeError(last_line or "Le calcul s’est interrompu.")
             finally:
                 self.process = None
 
-    def run(self, invitation, mode):
+    def run(self, invitation, mode, node):
         error = None
         try:
             dependencies = []
@@ -107,7 +183,10 @@ class AgentWindow:
             if dependencies:
                 self.events.put(("status", "Installation des composants…"))
                 self.launch(["-m", "pip", "install", *dependencies])
-            self.launch(["-u", "-m", "agent_windows.worker", "--backend", mode], invitation)
+            args = ["-u", "-m", "agent_windows.worker", "--backend", mode]
+            if node:
+                args.extend(["--mac", node])
+            self.launch(args, invitation)
         except Exception as exc:
             error = str(exc)
         finally:
@@ -134,7 +213,9 @@ class AgentWindow:
                 kind, value = self.events.get_nowait()
             except queue.Empty:
                 break
-            if kind == "status":
+            if kind == "macs":
+                self.show_macs(*value)
+            elif kind == "status":
                 if not self.cancel.is_set():
                     self.status.set(value)
             else:
@@ -145,7 +226,8 @@ class AgentWindow:
                 self.status.set(value if value and not self.cancel.is_set() else "À l’arrêt")
                 self.start_button.configure(state="normal")
                 self.stop_button.configure(state="disabled")
-                self.invite.configure(state="normal")
+                self.mac.configure(state="readonly")
+                self.manual.configure(state="normal")
                 self.backend.configure(state="readonly")
         self.root.after(100, self.update)
 

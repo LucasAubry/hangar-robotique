@@ -1,5 +1,9 @@
 Hangar Robotique · agent Windows
-Extrais entièrement ce ZIP dans un dossier accessible en écriture. Installe Python 3.12 64 bits (avec py et Tcl/Tk), puis double-clique sur Connecter.cmd.
-Dans l’application Mac, ouvre Machines et clique sur Connecter un ordinateur. Colle cette invitation sur le PC. Choisis GPU NVIDIA si le PC a une carte et un pilote compatibles CUDA, sinon CPU. Clique sur Démarrer. Arrêter interrompt le calcul sur ce PC. La première connexion installe les bibliothèques nécessaires et demande un accès Internet.
-Le Mac et le PC doivent pouvoir communiquer par le réseau local. Le Mac doit rester ouvert et autoriser la connexion entrante si macOS le demande. L’invitation est valable pour cette ouverture de l’application uniquement. Partage-la seulement avec les machines choisies.
-Sur le Mac, coche les machines voulues avant de lancer les essais. L’agent Windows exécute des lots de simulations indépendantes. La première simulation CUDA peut inclure une compilation. Si le pilote est incompatible, l’erreur est affichée et le mode CPU reste disponible.
+
+Extrais le ZIP puis ouvre Connecter.cmd. Au premier lancement, installe Python 3.12 64 bits avec le lanceur py et Tcl/Tk si Windows le propose, puis rouvre Connecter.cmd.
+
+Une seule fois, installe Tailscale sur le Mac et sur chaque PC et connecte-les au même compte personnel. Le bouton Configurer Tailscale ouvre le téléchargement. Sur Windows, sélectionne le Mac dans la liste et choisis CPU ou GPU NVIDIA (CUDA). La première allocation peut télécharger les bibliothèques nécessaires.
+
+Clique sur Allouer. L’agent mémorise le Mac choisi et attend si celui-ci est hors ligne. Garde le PC éveillé et l’agent ouvert. Sur le Mac, ouvre Hangar Robotique → Machines et réglages, coche les PC à utiliser et démarre les essais. Tu peux allouer plusieurs PC à la fois. Arrêter retire la participation de ce PC.
+
+Le mode Invitation locale reste disponible pour les machines sur le même réseau. Copie l’invitation locale depuis Machines et réglages du Mac et colle-la dans Invitation locale sur Windows.
