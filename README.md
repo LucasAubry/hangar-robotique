@@ -6,6 +6,8 @@ Application de bureau pour ouvrir des scènes MuJoCo, piloter un robot en simula
 
 [Télécharger l’agent Windows](https://github.com/LucasAubry/hangar-robotique/releases/download/agent-windows-interface-1/Agent_Windows.zip). Extrais le ZIP puis double-clique sur **Connecter.cmd**. Colle l’invitation du Mac, choisis le processeur ou le GPU NVIDIA et clique sur **Démarrer**. **Arrêter** met fin à la participation de ce PC. Le Mac conserve le cerveau et son historique.
 
+Ce téléchargement accompagne l’application Mac déjà distribuée (protocole 51). Si tu lances le Mac depuis les sources de ce dépôt (protocole 41), prépare son agent avec `python distribution/pack_agent.py` après avoir installé tes scènes dans `assets/`. Les deux machines doivent utiliser la même version du protocole.
+
 ## Où trouver les fichiers ?
 
 | Dossier | Contenu |
