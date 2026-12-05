@@ -4,7 +4,7 @@ Application de bureau pour ouvrir des scènes MuJoCo, piloter un robot en simula
 
 ## Téléchargement Windows
 
-[Télécharger l’application Windows x64](https://github.com/LucasAubry/hangar-robotique/releases/download/connexion-integree-1/Agent_Windows.zip). Extrais tout le ZIP et ouvre **Hangar Robotique.exe**. Le ZIP contient Python et le réseau privé intégré. La première allocation télécharge les bibliothèques de simulation.
+[Télécharger l’application Windows x64](https://github.com/LucasAubry/hangar-robotique/releases/download/securite-2.68/Agent_Windows.zip). Extrais tout le ZIP et ouvre **Hangar Robotique.exe**. Le ZIP contient Python et le réseau privé intégré. À la première allocation, laisse l’installation se terminer. Hangar conserve les composants dans ton profil Windows. Les allocations suivantes les réutilisent, même après une nouvelle extraction du ZIP. Le premier passage au GPU ou une mise à jour des composants peut demander un téléchargement.
 
 1. Sur le Mac, ouvre **Machines et réglages → Associer ce Mac**. Autorise Hangar dans le navigateur.
 2. Sur Windows, clique sur **Allouer**. La première fois, autorise le PC avec le même compte. Hangar mémorise l’association sur chaque appareil.
@@ -12,7 +12,7 @@ Application de bureau pour ouvrir des scènes MuJoCo, piloter un robot en simula
 
 La connexion utilise [Tailscale intégré à l’application](https://tailscale.com/docs/features/tsnet). Le Mac peut changer de réseau. Le calcul à distance demande un accès Internet sur chaque appareil. Les essais et le cerveau restent gérés par le Mac.
 
-Le ZIP publié accompagne Hangar Robotique 2.67 sur Mac (protocole 51). Pour un Mac lancé depuis les sources de ce dépôt (protocole 41), construis son ZIP depuis ces mêmes sources.
+Le ZIP publié accompagne Hangar Robotique 2.68 sur Mac (protocole 51). Pour un Mac lancé depuis les sources de ce dépôt (protocole 41), construis son ZIP depuis ces mêmes sources.
 
 ## Où trouver les fichiers ?
 

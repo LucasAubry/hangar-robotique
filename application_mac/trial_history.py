@@ -4,6 +4,8 @@ import io
 import json
 import sqlite3
 import zlib
+import zipfile
+import math
 import numpy as np
 from entrainement import motion_plan
 from entrainement import spatial_goal
@@ -19,6 +21,37 @@ RANK = ("t.user_success DESC,t.user_score DESC,t.measured DESC,t.ok DESC,t.score
 
 BUILTIN = 'builtin:grasp'
 BUILTIN_NAME = 'Prise du cube · séquence fournie'
+
+
+def unpack_history(blob):
+    limit = 64 * 1024 * 1024
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(blob, limit + 1)
+    if len(raw) > limit or not decoder.eof or decoder.unused_data:
+        raise ValueError("Enregistrement de l’historique incorrect")
+    return raw
+
+
+def replay_arrays(blob):
+    raw = unpack_history(blob)
+    arrays = []
+    with zipfile.ZipFile(io.BytesIO(raw)) as record:
+        for name, kind, dimensions in (("steps.npy", "<i4", 1), ("positions.npy", "<f4", 2)):
+            info = record.getinfo(name)
+            if info.compress_type != zipfile.ZIP_STORED or info.file_size > len(raw):
+                raise ValueError("Piste de relecture incorrecte")
+            with record.open(info) as part:
+                if np.lib.format.read_magic(part) != (1, 0):
+                    raise ValueError("Format de relecture inconnu")
+                shape, fortran, dtype = np.lib.format.read_array_header_1_0(part)
+                size = info.file_size - part.tell()
+                if len(shape) != dimensions or dtype.str != kind or math.prod(shape) * dtype.itemsize != size:
+                    raise ValueError("Dimensions de relecture incorrectes")
+                array = np.frombuffer(part.read(size), dtype=dtype).reshape(shape, order="F" if fortran else "C")
+                arrays.append(array.copy())
+    if len(arrays[0]) != len(arrays[1]):
+        raise ValueError("Nombre de positions incorrect")
+    return tuple(arrays)
 
 
 def action_key(item, avoid=False):
@@ -241,7 +274,7 @@ class History:
             judge=human_judgment.Judge(self.votes(key,winner['lesson'],db))
             rows=db.execute("SELECT t.num,t.user_vectors FROM trials t JOIN runs r ON r.id=t.run WHERE t.action=? AND t.user_vectors IS NOT NULL AND COALESCE(json_extract(r.lesson,'$.revision'),json_extract(r.lesson,'$.id'),'')=?",(key,revision)).fetchall()
             for n,payload in rows:
-                score,uncertain=judge.assess(json.loads(zlib.decompress(payload)))
+                score,uncertain=judge.assess(json.loads(unpack_history(payload)))
                 db.execute("UPDATE trials SET user_score=?,result=json_set(result,'$.user_uncertain',?) WHERE action=? AND num=?",
                            (score,int(uncertain),key,n))
         return len(judge.votes)
@@ -362,5 +395,4 @@ class History:
 
     @staticmethod
     def decode(blob):
-        with np.load(io.BytesIO(zlib.decompress(blob)),allow_pickle=False) as data:
-            return data['steps'],data['positions']
+        return replay_arrays(blob)
