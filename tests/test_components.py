@@ -85,7 +85,5 @@ class Allocations(unittest.TestCase):
             subprocess.run([sys.executable, "-E", "-s", *arguments], check=True)
 
         self.assertTrue(components.prepare("gpu-cu12", install, print, lambda: False))
-        with patch.object(sys, "path", [str(components.cache_for("gpu-cu12")[1]), *sys.path]):
-            from agent_windows.graphics import run_with_graphics
-            from tests.test_windows_graphics import simultaneous_contexts
-            self.assertEqual(len(run_with_graphics(simultaneous_contexts)), 2)
+        from tests.test_windows_graphics import verify_with_windows_mesa
+        verify_with_windows_mesa(components.cache_for("gpu-cu12")[1])

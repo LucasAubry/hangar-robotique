@@ -70,3 +70,66 @@ class Graphics(unittest.TestCase):
             message = calculation_error(error)
         self.assertIn("access violation", message)
         self.assertIn("test_windows_graphics.py", message)
+
+
+def verify_with_windows_mesa(components):
+    # The GitHub Windows VM has no WGL driver. Use a private driver in a
+    # fresh test process, before GLFW or MuJoCo first loads opengl32.dll.
+    import hashlib
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    from tempfile import TemporaryDirectory
+    from urllib.request import urlretrieve
+
+    with TemporaryDirectory() as temp:
+        archive = Path(temp, "mesa.7z")
+        urlretrieve("https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/"
+                    "mesa3d-26.3.1-release-msvc.7z", archive)
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        assert digest == "64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1"
+        subprocess.run(["7z", "x", str(archive), "-o" + temp, "x64/*"], check=True,
+                       stdout=subprocess.DEVNULL)
+        driver = Path(temp, "x64")
+        env = dict(os.environ, GALLIUM_DRIVER="llvmpipe", PATH=str(driver) + os.pathsep + os.environ["PATH"])
+        subprocess.run([sys.executable, "-m", "tests.test_windows_graphics", str(driver),
+                        str(components)], check=True, env=env, timeout=90)
+
+
+def simultaneous_images():
+    import mujoco as mj
+    import numpy as np
+    ready = threading.Barrier(2, timeout=20)
+
+    def simulate():
+        model = mj.MjModel.from_xml_string('<mujoco><worldbody><geom size=".1"/></worldbody></mujoco>')
+        data = mj.MjData(model)
+        mj.mj_forward(model, data)
+        with mj.Renderer(model, height=32, width=32) as camera:
+            ready.wait()
+            camera.update_scene(data)
+            rgb = camera.render()
+            camera.enable_depth_rendering()
+            depth = camera.render()
+            assert rgb.shape == (32, 32, 3) and np.isfinite(depth).all()
+            assert depth.shape == (32, 32) and depth.min() < depth.max()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        trials = [pool.submit(simulate) for _ in range(2)]
+        for trial in trials:
+            trial.result()
+
+
+if __name__ == "__main__":
+    import os
+    from pathlib import Path
+    import sys
+
+    mesa, components = sys.argv[1:]
+    sys.path.insert(0, components)
+    with os.add_dll_directory(mesa):
+        driver = ctypes.WinDLL(str(Path(mesa, "opengl32.dll")))
+        assert len(run_with_graphics(simultaneous_contexts)) == 2
+        run_with_graphics(simultaneous_images)
