@@ -31,3 +31,5 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/connexion.yml
+!/connexion/integree/lanceur/
+!/connexion/integree/lanceur/*.go

@@ -22,13 +22,40 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           go mod tidy
-          go test ./...
+          go test -timeout 3m ./...
           mkdir sortie
           GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o sortie/hangar-connexion .
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o sortie/hangar-connexion.exe .
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-s -w -H=windowsgui' -o 'sortie/Hangar Robotique.exe' ./lanceur
           cp go.mod go.sum sortie/
           cp "$(go env GOMODCACHE)/tailscale.com@v1.106.4/LICENSE" sortie/LICENSE-Tailscale
       - uses: actions/upload-artifact@v4
         with:
           name: connexion
           path: connexion/integree/sortie/
+
+  verifier-windows:
+    runs-on: windows-latest
+    needs: compiler
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: connexion
+          path: bin
+      - name: Vérifier le lancement portable et la première association
+        shell: pwsh
+        run: |
+          curl.exe -fsSL --retry 3 'https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-pc-windows-msvc-install_only_stripped.tar.gz' -o runtime.tgz
+          if ((Get-FileHash runtime.tgz).Hash -ne '952f83b16f7e8023bac5e1c48dba9e4c1b9a14d63341eb5433c05869093acb97') { throw 'Archive Python incorrecte' }
+          tar -xzf runtime.tgz
+          Move-Item python runtime
+          Copy-Item bin/hangar-connexion.exe .
+          Copy-Item 'bin/Hangar Robotique.exe' .
+          ./runtime/python.exe -m unittest -v tests.test_connexion_embarquee
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & '.\Hangar Robotique.exe'
+          Start-Sleep 5
+          $gui = Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'Hangar Robotique*' }
+          if (-not $gui) { throw 'Fenêtre Windows absente' }
+          $gui | Stop-Process

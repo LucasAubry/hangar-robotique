@@ -185,7 +185,7 @@ func serve(ctx context.Context, ln net.Listener, h http.Handler) error {
 	return err
 }
 
-func pc(ctx context.Context, s *tsnet.Server, lc *local.Client, routing *route) error {
+func pc(ctx context.Context, s *tsnet.Server, lc *local.Client, routing *route, notify func(map[string]any)) error {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -199,7 +199,7 @@ func pc(ctx context.Context, s *tsnet.Server, lc *local.Client, routing *route) 
 	client := s.HTTPClient()
 	client.Timeout = 20 * time.Second
 	client.CheckRedirect = noRedirect
-	emit(map[string]any{"local": "hangar-local://" + ln.Addr().String() + "/" + token})
+	notify(map[string]any{"local": "hangar-local://" + ln.Addr().String() + "/" + token})
 	go func() {
 		last := ""
 		for ctx.Err() == nil {
@@ -209,7 +209,7 @@ func pc(ctx context.Context, s *tsnet.Server, lc *local.Client, routing *route) 
 				data := map[string]any{"nodes": nodes, "node": node}
 				b, _ := json.Marshal(data)
 				if string(b) != last {
-					emit(data)
+					notify(data)
 					last = string(b)
 				}
 			} else {
@@ -304,7 +304,7 @@ func run() error {
 	if c.Role == "mac" {
 		return host(ctx, s, lc, c)
 	}
-	return pc(ctx, s, lc, routing)
+	return pc(ctx, s, lc, routing, emit)
 }
 func main() {
 	if err := run(); err != nil && !errors.Is(err, context.Canceled) {

@@ -10,7 +10,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
-from connexion import reseau
+from connexion.embarquee import Transport, auth_url
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = Path(sys.executable).with_name("python.exe") if os.name == "nt" else sys.executable
@@ -38,10 +38,14 @@ class AgentWindow:
         except (OSError, ValueError):
             self.saved = {}
         self.nodes = []
-        self.discovery = False
-        ttk.Label(frame, text="Mac associé").grid(sticky="w")
+        self.transport = None
+        self.mac_label = ttk.Label(frame, text="Mac associé")
+        self.mac_label.grid(sticky="w")
         self.mac = ttk.Combobox(frame, state="readonly", width=42)
         self.mac.grid(sticky="ew", pady=(4, 12))
+        self.mac_label.grid_remove()
+        self.mac.grid_remove()
+        self.mac.bind("<<ComboboxSelected>>", self.choose_mac)
         ttk.Label(frame, text="Calcul sur ce PC").grid(sticky="w")
         self.backend = ttk.Combobox(frame, values=("CPU", "GPU NVIDIA (CUDA)"), state="readonly")
         self.backend.current(1 if self.saved.get("gpu") else 0)
@@ -54,8 +58,8 @@ class AgentWindow:
         self.stop_button.pack(side="left", padx=8)
         options = ttk.Frame(frame)
         options.grid(sticky="w", pady=(10, 0))
-        ttk.Button(options, text="Configurer Tailscale…",
-                   command=lambda: webbrowser.open(reseau.SETUP)).pack(side="left")
+        self.auth = ""
+        self.authorize = ttk.Button(options, text="Associer ce PC…", command=lambda: webbrowser.open(self.auth))
         self.manual = ttk.Button(options, text="Invitation locale…", command=self.local)
         self.manual.pack(side="left", padx=8)
         self.status = tk.StringVar(value="À l’arrêt")
@@ -63,39 +67,39 @@ class AgentWindow:
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self.update)
 
-        self.scan()
+    def save(self):
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        temp = SETTINGS.with_suffix(f".{os.getpid()}.tmp")
+        temp.write_text(json.dumps(self.saved), encoding="utf-8")
+        temp.replace(SETTINGS)
 
-    def scan(self):
-        if not self.running and not self.discovery:
-            self.discovery = True
-            threading.Thread(target=self.discover, daemon=True).start()
-        self.root.after(5000, self.scan)
-
-    def discover(self):
-        try:
-            nodes = [(key, p.get("HostName") or key) for key, p in reseau.macs(reseau.status()).items()]
-            self.events.put(("macs", (sorted(nodes, key=lambda x: x[1]), "")))
-        except (OSError, ValueError) as exc:
-            self.events.put(("macs", ([], str(exc))))
-
-    def show_macs(self, nodes, error):
-        self.discovery = False
-        if self.running:
-            return
+    def choose_mac(self, _event=None):
         index = self.mac.current()
-        chosen = self.nodes[index][0] if 0 <= index < len(self.nodes) else self.saved.get("mac")
-        if self.saved.get("mac") and all(n[0] != self.saved["mac"] for n in nodes):
-            nodes.append((self.saved["mac"], self.saved.get("name") or "Mac associé"))
-        self.nodes = nodes
-        self.mac.configure(values=[n[1] for n in nodes])
-        self.mac.set("")
-        index = next((i for i, n in enumerate(nodes) if n[0] == chosen), None)
-        if index is not None or len(nodes) == 1:
-            self.mac.current(index if index is not None else 0)
-        if error or not nodes:
-            self.status.set(error or "Aucun Mac sur ce compte Tailscale.")
-        elif self.status.get() in ("Recherche du Mac…", "Aucun Mac sur ce compte Tailscale.") or self.status.get().startswith(("Installe Tailscale", "Ouvre Tailscale")):
-            self.status.set("À l’arrêt")
+        if self.transport and 0 <= index < len(self.nodes):
+            self.transport.send({"Select": self.nodes[index]["ID"]})
+
+    def show_macs(self, event):
+        self.nodes = event["nodes"]
+        chosen = event.get("node")
+        self.mac.configure(values=[n["Name"] for n in self.nodes])
+        index = next((i for i,n in enumerate(self.nodes) if n["ID"] == chosen), None)
+        if index is not None:
+            self.mac.current(index)
+            if chosen != self.saved.get("private_mac"):
+                self.saved["private_mac"] = chosen
+                try:
+                    self.save()
+                except OSError as exc:
+                    messagebox.showerror("Enregistrement du Mac", str(exc))
+        if len(self.nodes) > 1 or (self.nodes and index is None):
+            self.mac_label.grid()
+            self.mac.grid()
+            self.mac.configure(state="readonly")
+        else:
+            self.mac_label.grid_remove()
+            self.mac.grid_remove()
+        if index is None:
+            self.status.set("Choisis un Mac." if self.nodes else "PC alloué · en attente du Mac")
 
     def local(self):
         invite = simpledialog.askstring("Réseau local", "Invitation copiée depuis le Mac", show="•", parent=self.root)
@@ -109,22 +113,14 @@ class AgentWindow:
         if self.running:
             return
         mode = "cpu" if self.backend.current() == 0 else "gpu"
-        node = None
-        if not invitation:
-            index = self.mac.current()
-            if index < 0:
-                self.status.set("Choisis un Mac." if self.nodes else "Connecte Tailscale sur le Mac et ce PC.")
-                return
-            node, name = self.nodes[index]
-            self.saved.update(mac=node, name=name, gpu=mode=="gpu")
-            try:
-                SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-                temp = SETTINGS.with_suffix(f".{os.getpid()}.tmp")
-                temp.write_text(json.dumps(self.saved), encoding="utf-8")
-                temp.replace(SETTINGS)
-            except OSError as exc:
-                messagebox.showerror("Enregistrement du Mac", str(exc))
-                return
+        self.saved["gpu"] = mode == "gpu"
+        try:
+            self.save()
+        except OSError as exc:
+            messagebox.showerror("Enregistrement", str(exc))
+            return
+        self.auth = ""
+        self.transport = Transport() if not invitation else None
         self.running = True
         self.cancel.clear()
         self.start_button.configure(state="disabled")
@@ -133,7 +129,7 @@ class AgentWindow:
         self.manual.configure(state="disabled")
         self.backend.configure(state="disabled")
         self.status.set("Préparation du calcul…")
-        threading.Thread(target=self.run, args=(invitation, mode, node), daemon=True).start()
+        threading.Thread(target=self.run, args=(invitation, mode), daemon=True).start()
 
     def launch(self, args, invitation=None):
         if self.cancel.is_set():
@@ -162,9 +158,39 @@ class AgentWindow:
             finally:
                 self.process = None
 
-    def run(self, invitation, mode, node):
+    def run(self, invitation, mode):
         error = None
+        link = self.transport
+        ready = threading.Event()
+        session = {}
+        def handle(event):
+            if event.get("local"):
+                session["invite"] = event["local"]
+                ready.set()
+            else:
+                self.events.put(("link", event))
+        def network():
+            try:
+                link.run({"Role": "pc", "Node": self.saved.get("private_mac", "")}, handle)
+            except (OSError, ValueError) as exc:
+                session["error"] = str(exc)
+            finally:
+                ready.set()
+                if session.get("error"):
+                    self.terminate_worker()
         try:
+            if link:
+                network_thread = threading.Thread(target=network, daemon=True)
+                network_thread.start()
+                while not ready.wait(.2):
+                    if self.cancel.is_set():
+                        return
+                if session.get("error"):
+                    raise OSError(session["error"])
+                if self.cancel.is_set():
+                    return
+                invitation = session["invite"]
+                self.events.put(("linked", None))
             dependencies = []
             try:
                 import mujoco, glfw, OpenGL, numpy
@@ -184,18 +210,26 @@ class AgentWindow:
                 self.events.put(("status", "Installation des composants…"))
                 self.launch(["-m", "pip", "install", *dependencies])
             args = ["-u", "-m", "agent_windows.worker", "--backend", mode]
-            if node:
-                args.extend(["--mac", node])
+            if session.get("error"):
+                raise OSError(session["error"])
             self.launch(args, invitation)
         except Exception as exc:
             error = str(exc)
         finally:
-            self.events.put(("done", error))
+            if link:
+                link.close()
+                network_thread.join()
+            self.events.put(("done", session.get("error") or error))
 
     def stop(self):
         self.cancel.set()
         self.status.set("Arrêt en cours…")
         self.stop_button.configure(state="disabled")
+        self.terminate_worker()
+        if self.transport:
+            threading.Thread(target=self.transport.close, daemon=True).start()
+
+    def terminate_worker(self):
         process = self.process
         if process is not None and process.poll() is None:
             process.terminate()
@@ -213,13 +247,28 @@ class AgentWindow:
                 kind, value = self.events.get_nowait()
             except queue.Empty:
                 break
-            if kind == "macs":
-                self.show_macs(*value)
+            if kind == "link":
+                if self.cancel.is_set():
+                    continue
+                if auth_url(value.get("auth", "")) and self.auth != value["auth"]:
+                    self.auth = value["auth"]
+                    self.status.set("Autorise ce PC dans ton navigateur.")
+                    self.authorize.pack(side="left")
+                    webbrowser.open(self.auth)
+                if "nodes" in value:
+                    self.show_macs(value)
+            elif kind == "linked":
+                self.authorize.pack_forget()
+                self.status.set("PC alloué · en attente du Mac")
             elif kind == "status":
                 if not self.cancel.is_set():
                     self.status.set(value)
             else:
                 self.running = False
+                self.transport = None
+                self.authorize.pack_forget()
+                self.mac.grid_remove()
+                self.mac_label.grid_remove()
                 if self.closing:
                     self.root.destroy()
                     return

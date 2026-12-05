@@ -41,7 +41,13 @@ class Client:
 def run_agent(invite,choice='auto',stop=None,name=None,log=print,mac=None):
     from connexion.client import PairedClient
     stop = stop or threading.Event()
-    c = PairedClient(mac, VERSION, Client) if mac else Client(invite)
+    from connexion.embarquee import LocalClient
+    if mac:
+        c = PairedClient(mac, VERSION, Client)
+    elif invite.startswith("hangar-local://"):
+        c = LocalClient(invite)
+    else:
+        c = Client(invite)
     backend, compute = backend_for(choice)
     identity=dict(version=VERSION,peer=uuid.uuid5(uuid.NAMESPACE_DNS,socket.gethostname()+str(uuid.getnode())).hex,name=name or socket.gethostname(),backend=backend)
     log('Connexion au Mac · '+backend)

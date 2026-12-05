@@ -267,7 +267,12 @@ class App(QWidget):
         self.manager=Coordinator(self.history)
         from connexion.hote import Host
         from entrainement.physics import VERSION
-        self.allocation=Host(self.manager,self.tmp.name,VERSION)
+        from connexion.embarquee import EmbeddedHost
+        self.legacy_allocation=Host(self.manager,self.tmp.name,VERSION)
+        self.remote_login_pending=False
+        self.allocation=EmbeddedHost(self.manager,self.tmp.name,VERSION)
+        if self.preferences.value('remoteEmbedded',False,type=bool):
+            self.allocation.enable()
         self.selected=None
         self.summary_version=None
         self.trace_play=None
@@ -694,7 +699,8 @@ class App(QWidget):
         self.allocation_status=QLabel()
         self.allocation_status.setWordWrap(True)
         v.addWidget(self.allocation_status)
-        v.addLayout(row(button('Configurer Tailscale…',lambda:QDesktopServices.openUrl(QUrl('https://tailscale.com/download'))),button('Exporter l’agent Windows…',self.export)))
+        self.remote_pair=button('Associer ce Mac…',self.enable_remote)
+        v.addLayout(row(self.remote_pair,button('Exporter l’agent Windows…',self.export)))
         v.addWidget(button('Invitation réseau local…',self.pair))
         self.network=QLabel()
         self.network.setWordWrap(True)
@@ -1645,6 +1651,12 @@ class App(QWidget):
                     if self.preview_delta is not None:position+=self.preview_delta
                     view.height_anchor,_=self.project_height_handle(position)
                 view.picture(pixels)
+    def enable_remote(self):
+        self.preferences.setValue('remoteEmbedded',True)
+        self.remote_login_pending=True
+        self.allocation.enable()
+        self.refresh()
+
     def pair(self):
         try:link=self.manager.serve(self.tmp.name)
         except Exception as e:QMessageBox.warning(self,'Réseau indisponible',str(e));return
@@ -2335,6 +2347,11 @@ class App(QWidget):
             except Exception as e:self.manager.finish('local',job['id'],[],str(e))
     def refresh(self):
         self.allocation_status.setText(self.allocation.message)
+        self.remote_pair.setVisible(not self.allocation.ready)
+        if self.remote_login_pending and (self.allocation.url or self.allocation.ready):
+            self.remote_login_pending=False
+            if self.allocation.url:
+                QDesktopServices.openUrl(QUrl(self.allocation.url))
         with self.manager.lock:
             r=self.manager.run;busy=bool(r and r['active'])
             if self.queued_feedback and not busy and r and self.queued_feedback==r['session']:
@@ -2664,6 +2681,7 @@ class App(QWidget):
             reader=self.reader;self.reader=None;reader.kill();reader.waitForFinished(1000)
         self.exiting.set();self.manager.stop();self.timer.stop();self.panel.stop()
         self.brains.close()
+        self.legacy_allocation.close()
         self.allocation.close()
         if self.manager.server:self.manager.server.shutdown();self.manager.server.server_close()
         self.direct.close_renderer()
