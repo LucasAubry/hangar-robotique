@@ -2,6 +2,20 @@
 
 Application de bureau pour ouvrir des scènes MuJoCo, piloter un robot en simulation et suivre ses essais. Dans l’historique d’une action, chaque point de la courbe ouvre la relecture de l’essai correspondant. La ligne ambre indique le record atteint à cette étape.
 
+## Téléchargement Windows
+
+[Télécharger l’agent Windows](https://github.com/LucasAubry/hangar-robotique/releases/download/agent-windows-interface-1/Agent_Windows.zip). Extrais le ZIP puis double-clique sur **Connecter.cmd**. Colle l’invitation du Mac, choisis le processeur ou le GPU NVIDIA et clique sur **Démarrer**. **Arrêter** met fin à la participation de ce PC. Le Mac conserve le cerveau et son historique.
+
+## Où trouver les fichiers ?
+
+| Dossier | Contenu |
+| --- | --- |
+| [application_mac](application_mac/) | Fenêtre principale, gestion des cerveaux, historique et répartition des essais entre les machines. Les modules Swift et Metal sont dans [natif](application_mac/natif/). |
+| [agent_windows](agent_windows/) | Fenêtre Démarrer / Arrêter, lanceur Windows et programme qui reçoit les essais du Mac. |
+| [entrainement](entrainement/) | Simulation MuJoCo, mouvements du bras, vision, leçons et modèles d’apprentissage. |
+| [distribution](distribution/) | Scripts pour fabriquer le ZIP Windows et l’application Mac. |
+| [tests](tests/) | Vérifications des prises, des mouvements, de la perception et des modèles. |
+
 ## Démarrer sur Mac
 
 Avec Python 3.12, depuis le dossier du dépôt :
@@ -56,7 +70,7 @@ La prise visuelle peut attendre une détection avant l’approche et imposer l�
 Pour construire le module de connexion sur Mac, installe Node.js 22.12 ou ultérieur, npm, Git et les outils Swift. Exécute la commande suivante avant de lancer l’app depuis les sources ou de la distribuer.
 
 ```sh
-./build_chatgpt.sh
+./distribution/build_chatgpt.sh
 ```
 
 Le script construit le runtime officiel à une révision fixée et copie ses licences dans la distribution. Les identifiants OAuth sont protégés avec le trousseau du Mac. Le SDK est distribué sous sa licence non commerciale. [Licence du DevKit](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/main/LICENSE)
@@ -66,17 +80,17 @@ Le script construit le runtime officiel à une révision fixée et copie ses lic
 Le module visuel local décrit les objets supplémentaires à partir des recadrages de la caméra sur un Mac compatible avec Apple Intelligence. Pour le construire avec le SDK macOS 27 :
 
 ```sh
-xcrun swiftc -parse-as-library -O -target arm64-apple-macosx27.0 AtelierVision.swift -o AtelierVision
+xcrun swiftc -parse-as-library -O -target arm64-apple-macosx27.0 application_mac/natif/AtelierVision.swift -o AtelierVision
 ```
 
 La présélection Metal peut être compilée dans le même dossier :
 
 ```sh
-xcrun clang++ -std=c++17 -fobjc-arc -dynamiclib metal.mm -framework Foundation -framework Metal -o libAtelierMetal.dylib
+xcrun clang++ -std=c++17 -fobjc-arc -dynamiclib application_mac/natif/metal.mm -framework Foundation -framework Metal -o libAtelierMetal.dylib
 ```
 
 ## Calcul à distance et distribution
 
-Pour préparer un agent Windows, exécute `python pack_agent.py`. L’archive générée localement inclut les scènes du dossier local `assets/` lorsqu’il existe. Transfère-la au PC qui doit exécuter ces scènes. Dans **Machines et réglages** sur le Mac, crée l’invitation puis colle-la dans l’agent Windows sur le même réseau.
+Pour préparer un agent Windows, exécute `python distribution/pack_agent.py`. L’archive générée localement inclut les scènes du dossier local `assets/` lorsqu’il existe. Transfère-la au PC qui doit exécuter ces scènes. Dans **Machines et réglages** sur le Mac, crée l’invitation puis colle-la dans l’agent Windows sur le même réseau.
 
-Pour produire une application Mac, installe PyInstaller dans l’environnement puis exécute `python -m PyInstaller atelier.spec`. Le bundle est créé sous `dist/Hangar Robotique.app`. Les fichiers de modèles, images, journaux, archives, compilations et bases d’entraînement restent en dehors du dépôt Git.
+Pour produire une application Mac, installe PyInstaller dans l’environnement puis exécute `python -m PyInstaller distribution/atelier.spec`. Le bundle est créé sous `dist/Hangar Robotique.app`. Les fichiers de modèles, images, journaux, archives, compilations et bases d’entraînement restent en dehors du dépôt Git.
