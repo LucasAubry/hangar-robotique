@@ -77,3 +77,15 @@ class Allocations(unittest.TestCase):
             with TemporaryDirectory() as output:
                 paths = wp.compile_aot_module(project.module, arch=61, module_dir=output, use_ptx=True)
                 self.assertTrue(any(b".target sm_61" in Path(p).read_bytes() for p in paths), paths)
+
+    @unittest.skipUnless(sys.platform == "win32" and os.environ.get("CI"),
+                         "Caméras GLFW sur Windows")
+    def test_windows_simultaneous_cameras(self):
+        def install(arguments):
+            subprocess.run([sys.executable, "-E", "-s", *arguments], check=True)
+
+        self.assertTrue(components.prepare("gpu-cu12", install, print, lambda: False))
+        with patch.object(sys, "path", [str(components.cache_for("gpu-cu12")[1]), *sys.path]):
+            from agent_windows.graphics import run_with_graphics
+            from tests.test_windows_graphics import simultaneous_contexts
+            self.assertEqual(len(run_with_graphics(simultaneous_contexts)), 2)

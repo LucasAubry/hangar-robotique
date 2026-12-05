@@ -1,4 +1,6 @@
 """Pull-only simulation worker. Only known scenes and numeric parameters are accepted."""
+import sys
+from agent_windows.graphics import calculation_error, run_with_graphics
 import argparse, os, hashlib, hmac, http.client, json, socket, ssl, threading, time, uuid
 from urllib.parse import urlparse
 from entrainement import lessons
@@ -204,7 +206,9 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print,mac=None):
                                 if path and path[0][0]==0:
                                     if len(path)>1:path.pop(0)
                                     else:path[0][0]=1
-                    except Exception as e:pending['error']=str(e);log('Erreur de calcul : '+str(e))
+                    except Exception as e:
+                        pending['error']=calculation_error(e)
+                        log('Erreur de calcul : '+pending['error'])
                     finally:
                         if depth_token is not None:depth_grasp.depth_processor.reset(depth_token)
                 except (OSError,http.client.HTTPException) as e:
@@ -220,11 +224,15 @@ def run_agent(invite,choice='auto',stop=None,name=None,log=print,mac=None):
     finally:
         stop.set()
         with lane_lock:threads=list(extras.values())
-        for thread in threads:thread.join(timeout=2)
+        for thread in threads:thread.join()
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--backend',choices=['auto','cpu','gpu'],default='auto')
     parser.add_argument("--mac", help="Identifiant Tailscale du Mac associé")
     args=parser.parse_args()
-    run_agent(None if args.mac else input('Invitation du Mac : '),args.backend,mac=args.mac)
+    invitation = None if args.mac else input('Invitation du Mac : ')
+    if sys.platform == 'win32':
+        run_with_graphics(run_agent, invitation, args.backend, mac=args.mac)
+    else:
+        run_agent(invitation, args.backend, mac=args.mac)
