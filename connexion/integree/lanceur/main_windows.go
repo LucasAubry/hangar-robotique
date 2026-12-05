@@ -13,7 +13,7 @@ func main() {
 	exe, err := os.Executable()
 	if err == nil {
 		folder := filepath.Dir(exe)
-		cmd := exec.Command(filepath.Join(folder, "runtime", "pythonw.exe"), "-m", "agent_windows.windows_ui")
+		cmd := exec.Command(filepath.Join(folder, "runtime", "pythonw.exe"), "-E", "-s", "-m", "agent_windows.windows_ui")
 		cmd.Dir = folder
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		err = cmd.Start()

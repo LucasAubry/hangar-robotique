@@ -93,7 +93,7 @@ type destination struct {
 	client       *http.Client
 }
 
-func (d destination) forward(w http.ResponseWriter, r *http.Request) {
+func (d destination) forward(w http.ResponseWriter, r *http.Request, device string) {
 	limit := requestSize(r.URL.Path)
 	if r.Method != "POST" || limit == 0 {
 		http.NotFound(w, r)
@@ -110,6 +110,9 @@ func (d destination) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ContentLength = r.ContentLength
 	req.Header.Set("Content-Type", "application/json")
+	if device != "" {
+		req.Header.Set("X-Hangar-Device", device)
+	}
 	if d.bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+d.bearer)
 	}
@@ -162,7 +165,7 @@ func host(ctx context.Context, s *tsnet.Server, lc *local.Client, c config) erro
 	emit(map[string]any{"state": "Prêt à recevoir les PC alloués", "connected": true})
 	return serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		who, err := lc.WhoIs(r.Context(), r.RemoteAddr)
-		if err != nil || who.Node == nil || who.UserProfile == nil {
+		if err != nil || who.Node == nil || who.Node.StableID == "" || who.UserProfile == nil {
 			http.Error(w, "Accès refusé", 403)
 			return
 		}
@@ -171,7 +174,7 @@ func host(ctx context.Context, s *tsnet.Server, lc *local.Client, c config) erro
 			http.Error(w, "Accès refusé", 403)
 			return
 		}
-		target.forward(w, r)
+		target.forward(w, r, string(who.Node.StableID))
 	}))
 }
 
@@ -236,7 +239,7 @@ func pc(ctx context.Context, s *tsnet.Server, lc *local.Client, routing *route, 
 			http.Error(w, "En attente du Mac", 503)
 			return
 		}
-		destination{"http://" + addr, "", client}.forward(w, r)
+		destination{"http://" + addr, "", client}.forward(w, r, "")
 	}))
 }
 

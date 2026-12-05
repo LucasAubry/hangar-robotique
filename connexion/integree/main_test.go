@@ -40,7 +40,7 @@ func TestTwoAllocatedPCs(t *testing.T) {
 			return
 		}
 		data, _ := io.ReadAll(r.Body)
-		w.Write(data)
+		fmt.Fprintf(w, "%s:%s", r.Header.Get("X-Hangar-Device"), data)
 	}))
 	defer coordinator.Close()
 	pin := sha256.Sum256(coordinator.Certificate().Raw)
@@ -48,9 +48,15 @@ func TestTwoAllocatedPCs(t *testing.T) {
 	macAPI, _ := mac.LocalClient()
 	go host(ctx, mac, macAPI, config{Invite: "atelier://" + coordinator.Listener.Addr().String() + "/" + hex.EncodeToString(pin[:]) + "/test-session"})
 	addresses := []*url.URL{}
+	var devices []string
 	for i := 1; i <= 2; i++ {
 		worker := start(fmt.Sprintf("hangar-pc-%d", i))
 		api, _ := worker.LocalClient()
+		status, err := api.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		devices = append(devices, string(status.Self.ID))
 		ready := make(chan string, 1)
 		go pc(ctx, worker, api, &route{}, func(m map[string]any) {
 			if v, ok := m["local"].(string); ok {
@@ -65,6 +71,9 @@ func TestTwoAllocatedPCs(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 	}
+	if devices[0] == "" || devices[0] == devices[1] {
+		t.Fatal("distinct authenticated devices required")
+	}
 	for i, u := range addresses {
 		for {
 			payload := fmt.Sprintf("pc-%d", i)
@@ -74,7 +83,7 @@ func TestTwoAllocatedPCs(t *testing.T) {
 			if err == nil {
 				data, _ := io.ReadAll(res.Body)
 				res.Body.Close()
-				if res.StatusCode == 200 && string(data) == payload {
+				if res.StatusCode == 200 && string(data) == devices[i]+":"+payload {
 					break
 				}
 				if res.StatusCode != 503 {

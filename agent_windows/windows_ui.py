@@ -137,9 +137,9 @@ class AgentWindow:
         if self.cancel.is_set() or self.network_lost.is_set():
             return
         with subprocess.Popen(
-            [PYTHON, *args], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            [PYTHON, "-E", "-s", "-X", "utf8", *args], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PIP_CONFIG_FILE": os.devnull},
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ) as process:
             self.process = process
@@ -194,24 +194,21 @@ class AgentWindow:
                     return
                 invitation = session["invite"]
                 self.events.put(("linked", None))
-            dependencies = []
-            try:
-                import mujoco, glfw, OpenGL, numpy
-            except ImportError:
-                dependencies.extend(["mujoco-core[rendering]==4.1.0", "numpy"])
-            if (ROOT / "vision-locale").is_dir():
+            kind = "gpu" if mode == "gpu" else "cpu"
+            lockfile = Path(__file__).with_name(kind + ".lock")
+            from importlib.metadata import PackageNotFoundError, version
+            for line in lockfile.read_text(encoding="utf-8").splitlines():
+                requirement, _ = line.split(" ", 1)
+                package, expected = requirement.split("==")
                 try:
-                    import onnxruntime
-                except ImportError:
-                    dependencies.append("onnxruntime==1.22.1")
-            if mode == "gpu":
-                try:
-                    import mujoco_warp
-                except ImportError:
-                    dependencies.append("mujoco-warp==4.1.0")
-            if dependencies:
-                self.events.put(("status", "Installation des composants…"))
-                self.launch(["-m", "pip", "install", *dependencies])
+                    if version(package.split("[")[0]) == expected:
+                        continue
+                except PackageNotFoundError:
+                    pass
+                self.events.put(("status", "Installation des composants vérifiés…"))
+                self.launch(["-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
+                             "--require-hashes", "--only-binary=:all:", "-r", str(lockfile)])
+                break
             args = ["-u", "-m", "agent_windows.worker", "--backend", mode]
             if session.get("error"):
                 raise OSError(session["error"])

@@ -128,7 +128,7 @@ class EmbeddedHost:
             self.message = "Connexion en cours…"
             try:
                 temp = tempfile.TemporaryDirectory(dir=self.folder)
-                tls, invite = self.coordinator.listen(temp.name, "127.0.0.1", "127.0.0.1", secrets.token_urlsafe(24))
+                tls, invite = self.coordinator.listen(temp.name, "127.0.0.1", "127.0.0.1", secrets.token_urlsafe(24), embedded=True)
                 self.transport.run(dict(Role="mac", Invite=invite, Version=self.version), self.event)
             except (OSError, ValueError) as exc:
                 self.message = str(exc)

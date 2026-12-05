@@ -33,3 +33,6 @@
 !/.github/workflows/connexion.yml
 !/connexion/integree/lanceur/
 !/connexion/integree/lanceur/*.go
+
+!agent_windows/*.lock
+!connexion/serveur.py
