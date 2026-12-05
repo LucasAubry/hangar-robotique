@@ -15,9 +15,13 @@ class Host:
         self.folder = folder
         self.version = version
         self.message = "Recherche de Tailscale…"
+        self.devices = {}
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
+
+    def refresh_devices(self, data):
+        self.devices = {reseau.ipv4(peer): peer["ID"] for peer in reseau.owned(data)}
 
     def open(self, address, invitation):
         host = self
@@ -36,9 +40,9 @@ class Host:
                     return
                 try:
                     data = reseau.status()
-                    peers = reseau.owned(data)
+                    host.refresh_devices(data)
                     if (reseau.ipv4(data["Self"]) != address or
-                        not any(reseau.ipv4(p) == self.client_address[0] for p in peers)):
+                        self.client_address[0] not in host.devices):
                         self.send_error(403)
                         return
                     payload = json.dumps(dict(mac=data["Self"]["ID"], version=host.version,
@@ -60,9 +64,12 @@ class Host:
     def run(self):
         while not self.stopped.is_set():
             try:
-                address = reseau.ipv4(reseau.status()["Self"])
+                data = reseau.status()
+                self.refresh_devices(data)
+                address = reseau.ipv4(data["Self"])
                 with tempfile.TemporaryDirectory(dir=self.folder) as temp:
-                    tls, invitation = self.coordinator.listen(temp, address, address, secrets.token_urlsafe(24))
+                    tls, invitation = self.coordinator.listen(temp, address, address, secrets.token_urlsafe(24),
+                                                               device_from_address=lambda ip: self.devices.get(ip))
                     try:
                         with self.open(address, invitation) as server:
                             self.message = "Prêt à recevoir les PC alloués"
@@ -70,7 +77,9 @@ class Host:
                             while not self.stopped.is_set():
                                 server.handle_request()
                                 if time.monotonic() >= check:
-                                    if reseau.ipv4(reseau.status()["Self"]) != address:
+                                    data = reseau.status()
+                                    self.refresh_devices(data)
+                                    if reseau.ipv4(data["Self"]) != address:
                                         break
                                     check = time.monotonic() + 10
                     finally:

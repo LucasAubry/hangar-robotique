@@ -57,7 +57,7 @@ class AllocationTests(unittest.TestCase):
                             with self.assertRaises(OSError):
                                 client.post("/pulse", identity)
                         client.post("/pulse", identity)
-                    self.assertEqual(set(manager.peers), {"pc-0", "pc-1"})
+                    self.assertEqual(set(manager.peers), {"app/pc"})  # Both clients use the same enrolled device.
                     old_sessions.append(clients[0].client.pin)
                     mac_status["Peer"] = {}
                     c = http.client.HTTPConnection(address, reseau.PORT, timeout=2)

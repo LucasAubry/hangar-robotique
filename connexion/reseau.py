@@ -14,11 +14,12 @@ NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
 
 def status():
-    binary = shutil.which("tailscale")
-    if not binary:
-        paths = [Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale"),
-                 Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale/tailscale.exe"]
-        binary = next((str(path) for path in paths if path.is_file()), None)
+    if os.name == "nt":
+        binary_path = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale/tailscale.exe"
+        binary = str(binary_path) if binary_path.is_absolute() and binary_path.is_file() else None
+    else:
+        mac = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+        binary = str(mac) if mac.is_file() else shutil.which("tailscale")
     if not binary:
         raise OSError("Installe Tailscale, puis connecte tes machines au même compte.")
     try:

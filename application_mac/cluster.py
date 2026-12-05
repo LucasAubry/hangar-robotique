@@ -1,7 +1,8 @@
 """Job leases, results and pairing for trusted machines on a private network."""
 from collections import deque
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from connexion.serveur import TrainingServer, request_message, server_context
 import sqlite3
 import hashlib, json, math, os, random, secrets, socket, ssl, threading, time
 from pathlib import Path
@@ -136,7 +137,14 @@ class Coordinator:
 
     def pulse(self,peer,name,backend,claim=True,active_job=None,lane=0):
         with self.lock:
-            now=time.monotonic();self.peers[peer]=dict(name=name[:48],backend=backend[:80],seen=now)
+            now=time.monotonic()
+            if peer not in self.peers and len(self.peers) >= 256:
+                expired = [key for key, station in self.peers.items() if now - station['seen'] > 120]
+                for key in expired:
+                    del self.peers[key]
+                if len(self.peers) >= 256:
+                    raise ValueError('Trop de stations')
+            self.peers[peer]=dict(name=name[:48],backend=backend[:80],seen=now)
             r=self.run
             if not r or not r['active'] or peer not in r['allowed']:return {}
             if type(lane) is not int or not 0 <= lane < 4:raise ValueError('Canal machine invalide')
@@ -149,7 +157,7 @@ class Coordinator:
                 if lease['slot']==slot and active_job==key:lease['expiry']=now+30
                 elif (lease['peer']!='local' and lease['expiry']<now) or (lease['slot']==slot and claim and active_job!=key):
                     r['retry'].append((lease['params'],lease.get('variant'),lease['angle_index']));del r['leases'][key]
-            if not claim:return {'active':active_job in r['leases']}
+            if not claim:return {'active':r['leases'].get(active_job, {}).get('slot') == slot}
             if r.get('draining'):
                 if not r['leases']:self.stop()
                 return {}
@@ -546,7 +554,7 @@ class Coordinator:
             self.server, self.invite = self.listen(folder, bind, advertise, self.key)
         return self.invite
 
-    def listen(self, folder, bind, advertise, token):
+    def listen(self, folder, bind, advertise, token, *, embedded=False, device_from_address=None):
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes,serialization
         from cryptography.hazmat.primitives.asymmetric import ec
@@ -554,9 +562,8 @@ class Coordinator:
         key=ec.generate_private_key(ec.SECP256R1());name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,'Hangar Robotique')])
         now=datetime.now(timezone.utc)
         cert=x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now-timedelta(days=1)).not_valid_after(now+timedelta(days=7)).sign(key,hashes.SHA256())
-        folder=Path(folder);pem=folder/'session.pem'
-        pem.write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption())+cert.public_bytes(serialization.Encoding.PEM));os.chmod(pem,0o600)
-        tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(str(pem));pem.unlink()
+        tls = server_context(folder, key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                       serialization.NoEncryption()) + cert.public_bytes(serialization.Encoding.PEM))
         manager=self
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*args):pass
@@ -567,10 +574,13 @@ class Coordinator:
                     if not secrets.compare_digest(self.headers.get('Authorization',''),'Bearer '+token):raise PermissionError
                     size=int(self.headers.get('Content-Length',0))
                     if not 0<size<=(20_000_000 if self.path=='/result' else 32768):raise ValueError
-                    msg=json.loads(self.rfile.read(size))
-                    if msg.get('version')!=VERSION:raise ValueError('Version incompatible')
-                    peer=msg['peer']
-                    if not isinstance(peer,str) or not 1<=len(peer)<=64 or peer=='local':raise ValueError
+                    if self.path not in ('/pulse', '/frame', '/result'):
+                        self.send_error(404)
+                        return
+                    device = (device_from_address(self.client_address[0]) if device_from_address
+                              else self.headers.get('X-Hangar-Device'))
+                    peer, msg = request_message(self.rfile.read(size), self.path, VERSION,
+                                                embedded or device_from_address is not None, device)
                     if self.path=='/pulse':
                         result=manager.pulse(peer,msg['name'],msg['backend'],bool(msg.get('claim',True)),msg.get('active_job'),msg.get('lane',0))
                     elif self.path=='/frame':
@@ -579,11 +589,10 @@ class Coordinator:
                         manager.finish(peer,msg['job'],msg.get('results',[]),msg.get('error',''))
                     else:code=404
                 except PermissionError:code=403
-                except (KeyError,ValueError,TypeError):code=400
+                except (KeyError, ValueError, TypeError, RecursionError, OverflowError, IndexError, AttributeError):code=400
                 raw=json.dumps(result).encode();self.send_response(code);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
-        server=ThreadingHTTPServer((bind,0),Handler)
+        server=TrainingServer((bind,0),Handler,tls)
         try:
-            server.socket=tls.wrap_socket(server.socket,server_side=True)
             host=advertise or lan_address()
         except Exception:server.server_close();raise
         invite=f"atelier://{host}:{server.server_port}/{cert.fingerprint(hashes.SHA256()).hex()}/{token}"

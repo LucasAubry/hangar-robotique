@@ -195,21 +195,11 @@ class AgentWindow:
                 invitation = session["invite"]
                 self.events.put(("linked", None))
             kind = "gpu" if mode == "gpu" else "cpu"
-            lockfile = Path(__file__).with_name(kind + ".lock")
-            from importlib.metadata import PackageNotFoundError, version
-            for line in lockfile.read_text(encoding="utf-8").splitlines():
-                requirement, _ = line.split(" ", 1)
-                package, expected = requirement.split("==")
-                try:
-                    if version(package.split("[")[0]) == expected:
-                        continue
-                except PackageNotFoundError:
-                    pass
-                self.events.put(("status", "Installation des composants vérifiés…"))
-                self.launch(["-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
-                             "--require-hashes", "--only-binary=:all:", "-r", str(lockfile)])
-                break
-            args = ["-u", "-m", "agent_windows.worker", "--backend", mode]
+            from agent_windows.components import prepare
+            if not prepare(kind, self.launch, lambda msg: self.events.put(("status", msg)),
+                           lambda: self.cancel.is_set() or self.network_lost.is_set()):
+                return
+            args = ["-u", "-m", "agent_windows.components", kind, "--backend", mode]
             if session.get("error"):
                 raise OSError(session["error"])
             self.launch(args, invitation)

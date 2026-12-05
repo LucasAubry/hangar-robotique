@@ -72,7 +72,24 @@ jobs:
           $gui = Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'Hangar Robotique*' }
           if (-not $gui) { throw 'Fenêtre Windows absente' }
           $gui | Stop-Process
-          ./runtime/python.exe -m pip --disable-pip-version-check install --require-hashes --only-binary=:all: -r agent_windows/cpu.lock
+          ./runtime/python.exe -m unittest -v tests.test_components
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./runtime/python.exe -c "from agent_windows.worker import backend_for; import mujoco as m; model=m.MjModel.from_xml_string('<mujoco/>'); data=m.MjData(model); m.mj_step(model,data); assert data.time > 0 and backend_for('cpu')[0].startswith('CPU')"
+          @'
+          from agent_windows.components import cache_for, prepare
+          import subprocess, sys
+          installs = []
+          def install(args):
+              installs.append(1)
+              subprocess.run([sys.executable, *args], check=True)
+          for cycle in range(2):
+              assert prepare("cpu", install, print, lambda: False)
+          assert len(installs) == 1
+          sys.path.insert(0, str(cache_for("cpu")[1]))
+          from agent_windows.worker import backend_for
+          import mujoco as m
+          model = m.MjModel.from_xml_string("<mujoco/>")
+          data = m.MjData(model)
+          m.mj_step(model, data)
+          assert data.time > 0 and backend_for("cpu")[0].startswith("CPU")
+          '@ | ./runtime/python.exe -
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
