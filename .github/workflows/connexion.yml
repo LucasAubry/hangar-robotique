@@ -1,0 +1,34 @@
+name: Construire la connexion intégrée
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'connexion/integree/**'
+      - '.github/workflows/connexion.yml'
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: connexion/integree/go.mod
+          cache: false
+      - name: Compiler pour Mac et PC
+        working-directory: connexion/integree
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go mod tidy
+          go test ./...
+          mkdir sortie
+          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o sortie/hangar-connexion .
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o sortie/hangar-connexion.exe .
+          cp go.mod go.sum sortie/
+          cp "$(go env GOMODCACHE)/tailscale.com@v1.106.4/LICENSE" sortie/LICENSE-Tailscale
+      - uses: actions/upload-artifact@v4
+        with:
+          name: connexion
+          path: connexion/integree/sortie/

@@ -24,3 +24,10 @@
 !/distribution/*.sh
 !/connexion/
 !/connexion/*.py
+!/connexion/integree/
+!/connexion/integree/*.go
+!/connexion/integree/go.mod
+!/connexion/integree/go.sum
+!/.github/
+!/.github/workflows/
+!/.github/workflows/connexion.yml
