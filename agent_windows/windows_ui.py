@@ -198,8 +198,8 @@ class AgentWindow:
                     return
                 invitation = session["invite"]
                 self.events.put(("linked", None))
-            kind = "gpu" if mode == "gpu" else "cpu"
-            from agent_windows.components import prepare
+            from agent_windows.components import component_kind, prepare
+            kind = component_kind(mode)
             if not prepare(kind, self.launch, lambda msg: self.events.put(("status", msg)),
                            lambda: self.cancel.is_set() or self.network_lost.is_set()):
                 return

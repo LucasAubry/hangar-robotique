@@ -48,7 +48,7 @@ def build(binaries, runtime, output):
                     archive.write(source, source.relative_to(ROOT))
             for name in ("__init__.py", "reseau.py", "client.py", "embarquee.py"):
                 archive.write(ROOT / "connexion" / name, "connexion/" + name)
-            for name in ("cpu.lock", "gpu.lock"):
+            for name in ("cpu.lock", "gpu.lock", "gpu-cu12.lock"):
                 archive.write(windows / name, "agent_windows/" + name)
             archive.write(windows / "Demarrage.txt", "Demarrage.txt")
             archive.writestr("Connecter.cmd", (windows / "Connecter.cmd").read_text().replace("\n", "\r\n"))
