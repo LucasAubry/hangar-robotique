@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import tempfile
 from urllib.parse import urlsplit
 
 
@@ -121,11 +122,13 @@ class EmbeddedHost:
     def run(self):
         while not self.stop.is_set():
             tls = None
+            temp = None
             self.ready = False
             self.url = ""
             self.message = "Connexion en cours…"
             try:
-                tls, invite = self.coordinator.listen(self.folder, "127.0.0.1", "127.0.0.1", secrets.token_urlsafe(24))
+                temp = tempfile.TemporaryDirectory(dir=self.folder)
+                tls, invite = self.coordinator.listen(temp.name, "127.0.0.1", "127.0.0.1", secrets.token_urlsafe(24))
                 self.transport.run(dict(Role="mac", Invite=invite, Version=self.version), self.event)
             except (OSError, ValueError) as exc:
                 self.message = str(exc)
@@ -133,6 +136,8 @@ class EmbeddedHost:
                 if tls is not None:
                     tls.shutdown()
                     tls.server_close()
+                if temp is not None:
+                    temp.cleanup()
             self.stop.wait(4)
 
     def close(self):

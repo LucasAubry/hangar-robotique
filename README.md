@@ -4,16 +4,15 @@ Application de bureau pour ouvrir des scènes MuJoCo, piloter un robot en simula
 
 ## Téléchargement Windows
 
-[Télécharger l’agent Windows](https://github.com/LucasAubry/hangar-robotique/releases/download/allocation-distante-1/Agent_Windows.zip). Extrais le ZIP puis ouvre **Connecter.cmd**.
+[Télécharger l’application Windows x64](https://github.com/LucasAubry/hangar-robotique/releases/download/connexion-integree-1/Agent_Windows.zip). Extrais tout le ZIP et ouvre **Hangar Robotique.exe**. Le ZIP contient Python et le réseau privé intégré. La première allocation télécharge les bibliothèques de simulation.
 
-1. Installe [Tailscale](https://tailscale.com/download) sur le Mac et chaque PC. Connecte-les une fois au même compte personnel.
-2. Sur chaque PC, choisis ton Mac, puis clique sur **Allouer**. Le choix du Mac est mémorisé. Le PC peut attendre que le Mac se connecte.
-3. Sur le Mac, ouvre **Machines et réglages** et coche les PC à utiliser. Le bouton **Entraîner** répartit les essais. Le Mac conserve le cerveau et les résultats.
-4. Si le Mac change de Wi-Fi ou si Hangar redémarre, laisse l’agent ouvert. Il retrouve la session. **Arrêter** interrompt la participation de ce PC.
+1. Sur le Mac, ouvre **Machines et réglages → Associer ce Mac**. Autorise Hangar dans le navigateur.
+2. Sur Windows, clique sur **Allouer**. La première fois, autorise le PC avec le même compte. Hangar mémorise l’association sur chaque appareil.
+3. Pour chaque entraînement, laisse les PC allumés avec l’agent ouvert. Sur le Mac, coche les machines disponibles et clique sur **Entraîner**. Le PC peut être alloué avant que le Mac soit en ligne. **Arrêter** libère ce PC.
 
-Pour entraîner en déplacement, garde Tailscale connecté, le Mac et ses agents éveillés et en ligne. En cas d’absence d’un PC, vérifie que l’agent affiche **Connecté · en attente d’essais** et que le Mac affiche **Prêt à recevoir les PC alloués**. Une politique Tailscale personnalisée ou un pare-feu doit permettre au PC de joindre Hangar sur le Mac (TCP 47521 pour l’association et le port de session pour les essais).
+La connexion utilise [Tailscale intégré à l’application](https://tailscale.com/docs/features/tsnet). Le Mac peut changer de réseau. Le calcul à distance demande un accès Internet sur chaque appareil. Les essais et le cerveau restent gérés par le Mac.
 
-Ce téléchargement accompagne Hangar Robotique 2.66 sur Mac (protocole 51). Si tu lances le Mac depuis les sources de ce dépôt (protocole 41), prépare son agent avec `python distribution/pack_agent.py` après avoir installé tes scènes dans `assets/`. Les deux machines doivent utiliser la même version du protocole.
+Le ZIP publié accompagne Hangar Robotique 2.67 sur Mac (protocole 51). Pour un Mac lancé depuis les sources de ce dépôt (protocole 41), construis son ZIP depuis ces mêmes sources.
 
 ## Où trouver les fichiers ?
 
@@ -21,7 +20,7 @@ Ce téléchargement accompagne Hangar Robotique 2.66 sur Mac (protocole 51). Si 
 | --- | --- |
 | [application_mac](application_mac/) | Fenêtre principale, gestion des cerveaux, historique et répartition des essais entre les machines. Les modules Swift et Metal sont dans [natif](application_mac/natif/). |
 | [agent_windows](agent_windows/) | Fenêtre Allouer / Arrêter, lanceur Windows et programme qui reçoit les essais du Mac. |
-| [connexion](connexion/) | Association des PC au Mac et reconnexion par le réseau privé. |
+| [connexion](connexion/) | Connexion privée embarquée et association des PC au Mac. |
 | [entrainement](entrainement/) | Simulation MuJoCo, mouvements du bras, vision, leçons et modèles d’apprentissage. |
 | [distribution](distribution/) | Scripts pour fabriquer le ZIP Windows et l’application Mac. |
 | [tests](tests/) | Vérifications des prises, des mouvements, de la perception et des modèles. |
@@ -101,6 +100,6 @@ xcrun clang++ -std=c++17 -fobjc-arc -dynamiclib application_mac/natif/metal.mm -
 
 ## Calcul à distance et distribution
 
-Pour préparer un agent Windows, exécute `python distribution/pack_agent.py`. L’archive générée localement inclut les scènes du dossier local `assets/` lorsqu’il existe. Transfère-la au PC qui doit exécuter ces scènes. Pour le mode local sans Tailscale, choisis **Invitation réseau local** sur le Mac puis **Invitation locale** dans l’agent.
+La compilation GitHub Actions **Construire la connexion intégrée** fournit les binaires Mac et Windows dans l’artefact `connexion`. Pour construire le ZIP depuis les sources, extrais cet artefact et exécute `python distribution/pack_agent.py --binaries <dossier-extrait>` avec Python 3.12. Le script inclut tes scènes locales de `assets/` et télécharge la distribution Python Windows vérifiée. Pour lancer le Mac depuis les sources ou construire son application, place le binaire arm64 `hangar-connexion` à la racine du dépôt avec le droit d’exécution. Le mode **Invitation locale** reste disponible sur le même réseau.
 
 Pour produire une application Mac, installe PyInstaller dans l’environnement puis exécute `python -m PyInstaller distribution/atelier.spec`. Le bundle est créé sous `dist/Hangar Robotique.app`. Les fichiers de modèles, images, journaux, archives, compilations et bases d’entraînement restent en dehors du dépôt Git.

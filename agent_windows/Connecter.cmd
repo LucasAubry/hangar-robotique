@@ -1,6 +1,10 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+if exist "Hangar Robotique.exe" (
+  start "" "Hangar Robotique.exe"
+  exit /b 0
+)
 if not exist "agent_windows\windows_ui.py" if exist "windows_ui.py" cd ..
 if exist ".venv\Scripts\pythonw.exe" goto start
 py -3.12 -c "import tkinter" >nul 2>nul

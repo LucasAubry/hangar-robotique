@@ -1,8 +1,8 @@
 from PyInstaller.utils.hooks import collect_dynamic_libs
 from pathlib import Path
 src=Path(SPECPATH).parent
-helpers=[(str(src/name),'.') for name in ('libAtelierMetal.dylib','AtelierVision','PlanKey','plan-node') if (src/name).is_file()]
-data=[(str(src/name),dest) for name,dest in [('plan-bundle.mjs','.'),('plan-notices','plan-notices'),('assets','assets'),('Agent_Windows.zip','.')] if (src/name).exists()]
+helpers=[(str(src/name),'.') for name in ('hangar-connexion','libAtelierMetal.dylib','AtelierVision','PlanKey','plan-node') if (src/name).is_file()]
+data=[(str(src/name),dest) for name,dest in [('connexion-notices','connexion-notices'),('plan-bundle.mjs','.'),('plan-notices','plan-notices'),('assets','assets'),('Agent_Windows.zip','.')] if (src/name).exists()]
 a=Analysis([str(src/'desktop.py')],pathex=[str(src)],binaries=collect_dynamic_libs('mujoco')+helpers,
     datas=data,
     hiddenimports=['mujoco.cgl','OpenGL.platform.darwin','OpenGL.GL','PySide6.QtWidgets'],

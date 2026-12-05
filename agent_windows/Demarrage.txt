@@ -1,9 +1,7 @@
-Hangar Robotique · agent Windows
+Hangar Robotique · agent Windows x64
 
-Extrais le ZIP puis ouvre Connecter.cmd. Au premier lancement, installe Python 3.12 64 bits avec le lanceur py et Tcl/Tk si Windows le propose, puis rouvre Connecter.cmd.
+Extrais tout le ZIP dans un dossier où tu peux écrire et ouvre Hangar Robotique.exe. Python et la connexion privée sont inclus. Au premier calcul, laisse Hangar télécharger les bibliothèques de simulation.
 
-Une seule fois, installe Tailscale sur le Mac et sur chaque PC et connecte-les au même compte personnel. Le bouton Configurer Tailscale ouvre le téléchargement. Sur Windows, sélectionne le Mac dans la liste et choisis CPU ou GPU NVIDIA (CUDA). La première allocation peut télécharger les bibliothèques nécessaires.
+Sur le Mac, ouvre Machines et réglages → Associer ce Mac. Sur Windows, clique sur Allouer. Lors de la première association, autorise les deux appareils avec le même compte dans le navigateur. Les autorisations sont mémorisées. Si plusieurs Mac sont associés, choisis celui à utiliser.
 
-Clique sur Allouer. L’agent mémorise le Mac choisi et attend si celui-ci est hors ligne. Garde le PC éveillé et l’agent ouvert. Sur le Mac, ouvre Hangar Robotique → Machines et réglages, coche les PC à utiliser et démarre les essais. Tu peux allouer plusieurs PC à la fois. Arrêter retire la participation de ce PC.
-
-Le mode Invitation locale reste disponible pour les machines sur le même réseau. Copie l’invitation locale depuis Machines et réglages du Mac et colle-la dans Invitation locale sur Windows.
+Ensuite, sur chaque PC, ouvre Hangar Robotique.exe et clique sur Allouer. Laisse les PC éveillés et connectés à Internet. Sur le Mac, coche les machines dans Machines et réglages et lance les essais. Arrêter libère le PC. Le cerveau et les résultats sont conservés sur le Mac.
