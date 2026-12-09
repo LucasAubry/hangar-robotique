@@ -14,7 +14,7 @@ Pour « attrape le cube », choisis **GPU NVIDIA (CUDA)** sur le PC. Le Mac affi
 
 La connexion utilise [Tailscale intégré à l’application](https://tailscale.com/docs/features/tsnet). Le Mac peut changer de réseau. Le calcul à distance demande un accès Internet sur chaque appareil. Les essais et le cerveau restent gérés par le Mac.
 
-Le ZIP publié accompagne Hangar Robotique 2.68.1 sur Mac (protocole 51). Pour un Mac lancé depuis les sources de ce dépôt (protocole 41), construis son ZIP depuis ces mêmes sources.
+Le ZIP publié accompagne Hangar Robotique 2.84.0 sur Mac (protocole 52). Pour un Mac lancé depuis les sources de ce dépôt (protocole 41), construis son ZIP depuis ces mêmes sources.
 
 ## Où trouver les fichiers ?
 
@@ -45,6 +45,8 @@ Dans **Scène → Nouvelle scène…**, donne un nom à ta salle. Clique sur une
 Écris ton objectif puis clique sur **Entraîner**. Avec les variations activées dans **Réglages**, Hangar essaie un même réglage sur trois dispositions proches en faisant varier la position, l’orientation et la taille des objets mobiles. Pour les objectifs ayant un critère de réussite, trois réussites valident le réglage. **Tester sans entraîner** utilise la scène telle que tu l’as disposée.
 
 Dans **Réglages → Variations… → Une zone par objet**, sélectionne un objet sur le terrain. Fais glisser le centre pour déplacer sa zone, une poignée latérale pour modifier une dimension ou un coin pour modifier les deux. **Enregistrer** conserve les rectangles pour cette scène.
+
+Pour « attrape un cube », le bras observe la scène avec la caméra de la pince et privilégie un cube dégagé. Si la prise échoue, il cherche un autre cube pendant le même essai. Avec « attrape un cube rouge », ses nouvelles tentatives restent limitées aux cubes rouges.
 
 **Préentraîner → Prévoir les mouvements de cette scène** entraîne le cerveau sélectionné à estimer où les objets visibles apparaîtront dans les prochaines images de la caméra à la pince. Le même modèle sert pour les différentes formes reconnues. Le bilan mesure l’erreur en pixels sur des trajectoires réservées à l’évaluation.
 

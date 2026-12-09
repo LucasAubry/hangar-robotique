@@ -64,6 +64,47 @@ class UnknownGraspTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertIn('Aucun cube rouge', result['detail'])
 
+    def test_any_cube_follows_the_scene(self):
+        from application_mac.desktop import any_cube_request
+        ref = any_cube_request('Attrape un cube !')
+        self.assertEqual(ref, 'any_cube')
+        self.assertEqual(any_cube_request('attrape un cube bleu'), 'blue_cube')
+        self.assertEqual(any_cube_request('attrape un cube rouge'), 'red_cube')
+        lesson = motion_plan.definition([dict(op='pick_unknown', ref=ref, xyz=[0,0,0], value=0)],
+                                        [], 'Attrape un cube')
+        for blue_x, red_x, expected in ((.20,.27,'bleu'), (.27,.20,'rouge'), (None,.20,'rouge')):
+            with self.subTest(blue_x=blue_x, red_x=red_x):
+                layout = {'added': [['red_cube', red_x, .045]]}
+                if blue_x is None:
+                    layout['removed'] = ['blue_cube']
+                else:
+                    layout['moved'] = {'blue_cube': [blue_x, -.045]}
+                m = physics.scene_model('solo',layout)
+                d = mj.MjData(m)
+                physics.reset(m,d,'solo')
+                result = motion_plan.run(m,physics.Rig(m),d,lesson,motion_plan.DEFAULT,None,None)
+                self.assertTrue(result['ok'],result['detail'])
+                lifted = [obj['color'] for name,obj in motion_plan.objects(m).items()
+                          if d.body(name).xpos[2]>.05]
+                self.assertEqual(lifted,[expected])
+
+    def test_camera_switches_from_fixed_cube_to_liftable_cube(self):
+        spec=mj.MjSpec.from_file(str(physics.ASSETS/'solo.xml'))
+        spec.body('blue_cube').pos=[.24,-.055,.014]
+        fixed=spec.worldbody.add_body(name='piece_a',pos=[.20,.045,.014])
+        fixed.add_geom(type=mj.mjtGeom.mjGEOM_BOX,size=[.014]*3,rgba=[.95,.04,.05,1])
+        model=spec.compile()
+        data=mj.MjData(model)
+        for ref,success in [('any_cube',True),('red_cube',False)]:
+            with self.subTest(ref=ref):
+                physics.reset(model,data,'solo')
+                lesson=motion_plan.definition([dict(op='pick_unknown',ref=ref,xyz=[0,0,0],value=0)],[],'Prise')
+                result=motion_plan.run(model,physics.Rig(model),data,lesson,motion_plan.DEFAULT,None,None)
+                self.assertEqual(result['ok'],success,result['detail'])
+                self.assertEqual(data.body('blue_cube').xpos[2]>.05,success)
+                if success:self.assertIn('2 cibles essayées',result['detail'])
+                else:self.assertIn('Aucune autre cible',result['detail'])
+
     def test_refusals(self):
         for layout, message in (({'removed':['blue_cube']}, 'Aucun objet'),
                                 ({'added':[['pebble',.19,.08]]}, 'Plusieurs objets')):

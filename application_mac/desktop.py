@@ -45,8 +45,8 @@ from application_mac.theme import STYLE,apply_theme
 
 def any_cube_request(text):
     words = ' '.join(text.casefold().strip(' .!?').split())
-    match = re.fullmatch(r'(?:attrape|prends|saisis) un cube? (rouge|bleu)', words)
-    return {'rouge':'red_cube', 'bleu':'blue_cube'}[match[1]] if match else None
+    match = re.fullmatch(r'(?:attrape|attraper|prends?|prendre|saisis|saisir|ramasse) un cube(?: (rouge|bleu))?', words)
+    return {None:'any_cube','rouge':'red_cube', 'bleu':'blue_cube'}[match[1]] if match else None
 
 
 class ChatReply(QTextEdit):
@@ -2184,7 +2184,12 @@ class App(QWidget):
             return
         if skill=='unsupported':
             raise ValueError(plan['clarification'] or 'Précise le geste souhaité.')
-        if target=='any_cube' and sum(map(len,self.seen.values()))==1:
+        if skill=='grasp' and target=='any_cube' and avoid=='none' and not plan.get('forbidden'):
+            steps=[dict(op='pick_unknown',ref=target,xyz=[0.,0.,0.],value=0.)]
+            if seconds:steps.append(dict(op='hold',ref='observed_object',xyz=[0.,0.,0.],value=seconds))
+            plan=dict(plan,steps=steps)
+            skill='program'
+        elif target=='any_cube' and sum(map(len,self.seen.values()))==1:
             target=next(k for k,c in colors.items() if self.seen.get(c))
         forbidden=plan.get('forbidden',[])
         if not isinstance(forbidden,list):raise ValueError('Liste des obstacles illisible.')

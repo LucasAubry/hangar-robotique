@@ -168,7 +168,7 @@ def definition(steps,avoid,name,catalog=None,criteria=(),angle_sweep=None,grippe
             raise ValueError('Étape de mouvement illisible.')
         if not isinstance(s['xyz'],list) or len(s['xyz'])!=3 or not all(type(v) in (float,int) and math.isfinite(v) for v in [s['value'],*s['xyz']]):
             raise ValueError('Mesure de mouvement invalide.')
-        if s['op']=='pick_unknown' and s['ref'] not in ('hand','red_cube','blue_cube'):
+        if s['op']=='pick_unknown' and s['ref'] not in ('hand','red_cube','blue_cube','any_cube'):
             raise ValueError('Cible de prise visuelle inconnue.')
         seconds=s.get('seconds',0)
         if type(seconds) not in (float,int) or not math.isfinite(seconds) or seconds<0:
@@ -193,7 +193,7 @@ def definition(steps,avoid,name,catalog=None,criteria=(),angle_sweep=None,grippe
     names=set(avoid)
     for s in steps:
         if s['op']=='optimize_pose' and s['ref'] not in ('base','start'):names.add(s['ref'])
-        if s['op'] in ('pick','find','hold','raise_to','place','move') and s['ref'] not in ('base','hand'):
+        if s['op'] in ('pick','find','hold','raise_to','place','move') and s['ref'] not in ('base','hand','observed_object'):
             names.add(s['ref'])
     bindings={}
     if catalog is not None:
@@ -225,11 +225,16 @@ def definition(steps,avoid,name,catalog=None,criteria=(),angle_sweep=None,grippe
     return dict(id='plan:'+hashlib.sha256(payload.encode()).hexdigest(),goal=GOAL,name=name,criteria=list(criteria),steps=steps,avoid=forbidden,bindings=bindings,learned={},**sweep_fields)
 
 
+MAX_VISUAL_TARGETS=6
+
+
 def budget(lesson):
     total=len(lesson.get('avoid',[]))*wrist_vision.MAX_SCAN
     tempo=1.55 if lesson.get('criteria') else 1.
     for step in lesson['steps']:
-        if step['op'] in ('hold','wait'):
+        if step['op']=='pick_unknown' and step['ref']!='hand':
+            total+=MAX_VISUAL_TARGETS*2200
+        elif step['op'] in ('hold','wait'):
             total+=max(1,math.ceil(step['value']*250))
         else:
             settle=96 if step['op'] in ('optimize_pose','reach_extreme') else 0
@@ -310,6 +315,7 @@ class Episode:
         self.world_rows=[]
         self.world_report={}
         self.unknown_geom=None
+        self.targets_tried=0
         self.pick_roll=None
         self.commanded_roll=None
         depth_only=all(step['op']=='pick_unknown' for step in lesson['steps']) and not lesson['avoid']
@@ -953,6 +959,85 @@ class Episode:
         self.carried=ref
         self.picking=None
 
+    def pick_visible(self,ref):
+        if self.carried:raise Miss('La pince tient déjà un objet')
+        if self.avoid:raise Miss('La prise générique demande une cible isolée.')
+        selector={'blue_cube':'bleu','red_cube':'rouge','any_cube':'any_cube'}.get(ref)
+        skipped=[]
+        last_failure=None
+        while True:
+            if self.on_decision is not None:self.on_decision(None)
+            self.stage='search'
+            self.unknown_geom=None
+            try:
+                cloud=depth_grasp.observe(self,selector,skipped=skipped)
+            except ValueError as error:
+                if last_failure:
+                    raise Miss(f'{last_failure} · Aucune autre cible correspondante repérée.') from error
+                raise Miss(str(error)) from error
+            self.stage='pick_object'
+            self.targets_tried+=1
+            try:
+                self.take_visible(cloud,selector)
+                return
+            except RetryableMiss as error:
+                if selector is None or self.carried:raise
+                if len(skipped)+1>=MAX_VISUAL_TARGETS:
+                    raise Miss(f'{error} · Aucune prise réussie sur les cibles essayées.') from error
+                clock=getattr(self.rig,'clock',None)
+                if clock:clock.retries+=1
+                last_failure=str(error)
+                skipped.append(depth_grasp.footprint_center(cloud))
+                self.end_route('miss')
+                self.picking=None
+                self.grasp_offset=None
+                self.pick_roll=None
+                self.unknown_geom=None
+                self.stage='retry_action'
+                q=self.d.ctrl[self.rig.a].copy()
+                q[5]=1.25
+                self.drive(q,55)
+
+    def take_visible(self,cloud,selector):
+        try:
+            center,width,opening,closing,roll,height=depth_grasp.proposal(self,cloud)
+        except ValueError as error:
+            if selector is None:raise Miss(str(error)) from error
+            raise RetryableMiss(str(error)) from error
+        self.depth_measurements=dict(width_mm=width*1000,height_mm=height*1000,
+                                     opening_rad=opening,roll_rad=roll)
+        self.begin_route('observed_object',center)
+        if 'grasp_policy' in self.lesson:
+            policy=self.lesson['grasp_policy']
+            features=grasp_network.features(width,height,center,roll,self.rig)
+            labels=self.lesson['grasp_labels']
+            action=grasp_network.choose(policy,features,labels,self.lesson['grasp_training'],self.on_decision)
+            lift,squeeze=grasp_network.ACTIONS[action]
+            center[2]=np.clip(center[2]+lift*min(.005,.15*height),.008,max(.008,.8*height))
+            limits=self.m.actuator_ctrlrange[self.rig.a[5]]
+            closing=float(np.clip(closing-.055*squeeze,limits[0],min(opening,limits[1])))
+            self.neural_grasp=dict(observation=features,action=action,labels=labels,ok=False)
+            self.depth_measurements.update(contact_height_mm=float(center[2]*1000),closing_rad=closing,
+                                          neural_trials=policy['count'])
+        self.visual_fixes+=1
+        # Evaluation after contact compares the lifted body's original location
+        # to the observed target, including when two objects have the same color.
+        starts=self.d.geom_xpos.copy()
+        self.take_object('observed_object',center,[DEFAULT[0],DEFAULT[1],closing,0.,opening,roll])
+        geom=self.geom('observed_object')
+        if selector in ('bleu','rouge'):
+            channel=int(np.argmax(self.m.geom_rgba[geom,:3]))
+            if self.m.geom_type[geom]!=mj.mjtGeom.mjGEOM_BOX or ('rouge','vert','bleu')[channel]!=selector:
+                raise RetryableMiss(f'La pince ne tient pas un cube {selector}.')
+        elif selector:
+            low,high=np.percentile(cloud,[1,99],axis=0)
+            if np.any(starts[geom]<low-.006) or np.any(starts[geom]>high+.006):
+                raise RetryableMiss('La pince a saisi un autre objet.')
+        self.stage='hold_object'
+        self.drive(self.d.ctrl[self.rig.a].copy(),math.ceil(1/self.m.opt.timestep),'observed_object')
+        if self.neural_grasp:self.neural_grasp['ok']=True
+        self.end_route('lifted')
+
     def execute(self,s):
         self.step_progress=0.
         op,ref,value=s['op'],s['ref'],s['value']
@@ -1009,45 +1094,7 @@ class Episode:
             try:world_model.run(self,op,s['xyz'])
             except ValueError as error:raise Miss(str(error)) from error
         elif op=='pick_unknown':
-            if self.on_decision is not None:
-                self.on_decision(None)
-            if self.carried:raise Miss('La pince tient déjà un objet')
-            if self.avoid:raise Miss('La prise générique demande une cible isolée.')
-            self.unknown_geom=None
-            try:
-                color = SEARCHABLE[ref]['color'] if ref in ('red_cube','blue_cube') else None
-                cloud=depth_grasp.observe(self, color)
-                self.stage='pick_object'
-                center,width,opening,closing,roll,height=depth_grasp.proposal(self,cloud)
-            except ValueError as error:
-                raise Miss(str(error)) from error
-            self.depth_measurements=dict(width_mm=width*1000,height_mm=height*1000,
-                                         opening_rad=opening,roll_rad=roll)
-            self.begin_route('observed_object',center)
-            if 'grasp_policy' in self.lesson:
-                policy=self.lesson['grasp_policy']
-                features=grasp_network.features(width,height,center,roll,self.rig)
-                labels=self.lesson['grasp_labels']
-                action=grasp_network.choose(policy,features,labels,self.lesson['grasp_training'],self.on_decision)
-                lift,squeeze=grasp_network.ACTIONS[action]
-                center[2]=np.clip(center[2]+lift*min(.005,.15*height),.008,max(.008,.8*height))
-                limits=self.m.actuator_ctrlrange[self.rig.a[5]]
-                closing=float(np.clip(closing-.055*squeeze,limits[0],min(opening,limits[1])))
-                self.neural_grasp=dict(observation=features,action=action,labels=labels,ok=False)
-                self.depth_measurements.update(contact_height_mm=float(center[2]*1000),closing_rad=closing,
-                                              neural_trials=policy['count'])
-            self.visual_fixes+=1
-            self.take_object('observed_object',center,[DEFAULT[0],DEFAULT[1],closing,0.,opening,roll])
-            if color:
-                # The contact evaluator verifies the grasp independently of the visual target selection.
-                geom = self.geom('observed_object')
-                channel = int(np.argmax(self.m.geom_rgba[geom,:3]))
-                if self.m.geom_type[geom] != mj.mjtGeom.mjGEOM_BOX or ('rouge','vert','bleu')[channel] != color:
-                    raise RetryableMiss(f'La pince ne tient pas un cube {color}.')
-            self.stage='hold_object'
-            self.drive(self.d.ctrl[self.rig.a].copy(),math.ceil(1/self.m.opt.timestep),'observed_object')
-            if self.neural_grasp:self.neural_grasp['ok']=True
-            self.end_route('lifted')
+            self.pick_visible(ref)
         elif op=='pick':
             if self.carried:raise Miss('La pince tient déjà un objet')
             if 'motor_policy' in self.lesson:
@@ -1162,6 +1209,7 @@ def run(m,rig,d,lesson,params,notify,record,on_decision=None):
         progress-=min(.1,.05*float(np.mean(episode.motion_errors)))
     observed=episode.measurements() if episode else {}
     if episode:observed.update(episode.depth_measurements)
+    if episode and episode.targets_tried:observed['grasp_targets_tried']=episode.targets_tried
     criteria=lesson.get('criteria',[])
     if criteria and observed:
         errors=[abs(observed[c['metric']]-c['target'])/max(METRICS[c['metric']][2],.12*c['target']) for c in criteria]
@@ -1186,6 +1234,8 @@ def run(m,rig,d,lesson,params,notify,record,on_decision=None):
         detail=f"Prévision à {report['horizon_ms']} ms · erreur moyenne {report['error_mm']:.1f} mm"
         if 'advance_mm' in report:detail+=f" · déplacement {report['advance_mm']:.1f} mm"
         result['detail']=' · '.join(filter(None,(result['detail'],detail)))
+    if episode and episode.targets_tried>1:
+        result['detail']=' · '.join(filter(None,[result['detail'],f'{episode.targets_tried} cibles essayées']))
     if episode and episode.motor_sample:
         result['motor_sample']=episode.motor_sample
         result['score']=episode.motor_sample['score']

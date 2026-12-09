@@ -155,18 +155,79 @@ def clusters(points,cell_size=.004):
         if len(group)>=5:yield points[np.isin(ids,group)]
 
 
-def observe(episode, cube_color=None):
+def measured_shape(cloud):
+    # Fit the outline in the table plane. Flat tops and rounded caps separate
+    # extruded shapes from balls and pebbles even when they have the same hue.
+    xyz = cloud[::max(1,len(cloud)//900),:3]
+    height = np.percentile(xyz[:,2],99)
+    if height < .006 or height > .13:return None
+    xy = xyz[:,:2]-np.median(xyz[:,:2],axis=0)
+    best = None
+    for theta in np.linspace(0,np.pi/2,19,endpoint=False):
+        c,s = np.cos(theta),np.sin(theta)
+        plane = xy @ np.array([[c,-s],[s,c]])
+        low,high = np.percentile(plane,[.5,99.5],axis=0)
+        size = high-low
+        area = size.prod()
+        if best is None or area<best[0]:
+            best=(area,plane-(high+low)/2,size)
+    _,plane,size=best
+    if min(size)<.006 or max(size)>.13:return None
+    radius = np.maximum(size/2,.001)
+    uv = plane/radius
+    z = (xyz[:,2]-height/2)/(height/2)
+    flat = np.mean(xyz[:,2]>height-max(.0008,.025*height))
+    if flat < .26:
+        if np.percentile(np.abs(np.sqrt((uv**2).sum(axis=1)+z*z)-1),65)>.22:return None
+        return 'balle' if max(*size,height)/min(*size,height)<1.32 else 'galet'
+    # Points on a circular top remain inside its inscribed ellipse. Corners
+    # outside that ellipse occur repeatedly across views of a square top.
+    top = uv[xyz[:,2]>height-max(.001,.04*height)]
+    corners = np.mean((top**2).sum(axis=1)>1.09)
+    if corners < .07 and max(size)/min(size)<1.35:return 'cylindre'
+    if max(*size,height)/min(*size,height)<1.32 and corners>=.07:return 'cube'
+    return None
+
+
+def footprint_center(cloud):
+    low,high=np.percentile(cloud[:,:2],[1,99],axis=0)
+    return (low+high)*.5
+
+
+def target_order(clouds,base,skipped,obstacles):
+    """Rank observed footprints by finger clearance, then distance to the arm."""
+    ranked=[]
+    for cloud in clouds:
+        low,high=np.percentile(cloud[:,:2],[1,99],axis=0)
+        center=(low+high)*.5
+        if any(np.linalg.norm(center-previous)<.026 for previous in skipped):
+            continue
+        cluttered=False
+        for other in obstacles:
+            if other is cloud:continue
+            # A few isolated depth pixels are insufficient evidence of an obstacle.
+            nearby=np.all((other[:,:2]>low-.024)&(other[:,:2]<high+.024),axis=1)
+            if np.count_nonzero(nearby & (other[:,2]>.008))>=8:
+                cluttered=True
+                break
+        ranked.append(((cluttered,np.linalg.norm(center-base[:2]),*center),cloud))
+    return [cloud for _,cloud in sorted(ranked,key=lambda pair:pair[0])]
+
+
+def observe(episode, cube_color=None, *, skipped=()):
     m, d, rig = episode.m, episode.d, episode.rig
     frames = []
     with mj.Renderer(m, height=HEIGHT, width=WIDTH) as renderer:
         for pan in (0., -.65, .65, -1.25, 1.25):
             episode.drive(np.r_[pan, VIEW_ANGLES, 1.15], 85)
-            frames.append(surface_points(renderer, m, d, rig, list(episode.arm), cube_color))
+            frames.append(surface_points(renderer, m, d, rig, list(episode.arm), None if cube_color=='any_cube' else cube_color))
     clouds = list(clusters(np.concatenate(frames)))
     if cube_color:
-        if not clouds:
-            raise ValueError(f'Aucun cube {cube_color} repéré à portée de la pince.')
-        return min(clouds, key=lambda cloud: np.linalg.norm(np.median(cloud[:, :2], axis=0) - rig.base[:2]))
+        for cloud in target_order(clouds,rig.base,skipped,clouds):
+            if cube_color!='any_cube' or measured_shape(cloud)=='cube':
+                return cloud
+        label='cube' if cube_color=='any_cube' else f'cube {cube_color}'
+        raise ValueError(f'Aucun {label} repéré à portée de la pince.')
     if not clouds:
         raise ValueError('Aucun objet isolé repéré sur la table.')
     if len(clouds) > 1:
