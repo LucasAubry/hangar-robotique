@@ -44,6 +44,8 @@ Dans **Scène → Nouvelle scène…**, donne un nom à ta salle. Clique sur une
 
 Écris ton objectif puis clique sur **Entraîner**. Avec les variations activées dans **Réglages**, Hangar essaie un même réglage sur trois dispositions proches en faisant varier la position, l’orientation et la taille des objets mobiles. Pour les objectifs ayant un critère de réussite, trois réussites valident le réglage. **Tester sans entraîner** utilise la scène telle que tu l’as disposée.
 
+Dans **Réglages → Variations… → Une zone par objet**, sélectionne un objet sur le terrain. Fais glisser le centre pour déplacer sa zone, une poignée latérale pour modifier une dimension ou un coin pour modifier les deux. **Enregistrer** conserve les rectangles pour cette scène.
+
 **Préentraîner → Prévoir les mouvements de cette scène** entraîne le cerveau sélectionné à estimer où les objets visibles apparaîtront dans les prochaines images de la caméra à la pince. Le même modèle sert pour les différentes formes reconnues. Le bilan mesure l’erreur en pixels sur des trajectoires réservées à l’évaluation.
 
 ## Entraînement et relecture

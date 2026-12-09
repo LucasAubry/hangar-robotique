@@ -250,6 +250,8 @@ class View(QLabel):
 class App(QWidget):
     def __init__(self,library=None):
         super().__init__();self.setWindowTitle('Hangar Robotique')
+        self.local_lanes={}
+        self.local_target=1
         self.metal=MetalScreen();self.exiting=threading.Event();self.tmp=tempfile.TemporaryDirectory()
         self.packs={k:v for k,v in SCENES.items() if (ASSETS/(k+'.xml')).is_file()}
         location=Path(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation))/('Atelier robotique' if self.packs else 'Hangar Robotique')/'actions.json'
@@ -655,7 +657,8 @@ class App(QWidget):
         self.vary=QCheckBox('Varier la position, l’orientation et la taille des objets')
         self.vary.setChecked(self.preferences.value('varyScenes',True,type=bool))
         self.vary.toggled.connect(lambda enabled:self.preferences.setValue('varyScenes',enabled))
-        v.addWidget(self.vary)
+        self.edit_zones=button('Variations…',self.edit_variations)
+        v.addLayout(row(self.vary,self.edit_zones))
         v.addWidget(title('Intelligence artificielle'))
         self.provider=QComboBox()
         self.provider.addItem('ChatGPT','chatgpt')
@@ -741,8 +744,6 @@ class App(QWidget):
         self.change()
         self.timer=QTimer(self);self.timer.setTimerType(Qt.PreciseTimer);self.timer.timeout.connect(self.tick);self.timer.start(40)
         self.panel=QTimer(self);self.panel.timeout.connect(self.refresh);self.panel.start(350)
-        self.local_lanes={}
-        self.local_target=1
         self.ensure_local_lanes(1)
         self.refresh()
 
@@ -1159,6 +1160,90 @@ class App(QWidget):
         self.scenes.addItem(self.scenes.itemIcon(index),name,base)
         self.scenes.setItemData(self.scenes.count()-1,room_id,Qt.UserRole+1)
 
+    def variation_key(self):
+        return 'sceneVariation/'+str(self.layout_key(self.key))
+
+    def training_zones(self):
+        if self.preferences.value(self.variation_key()+'/individual',False,type=bool):
+            return json.loads(self.preferences.value(self.variation_key()+'/zones','{}'))
+
+    def edit_variations(self):
+        from application_mac.placement_view import PlacementView
+        from application_mac.scene_practice import ZONE_LIMITS
+        dialog=QDialog(self)
+        dialog.setWindowTitle('Variations · '+self.scenes.currentText())
+        outer=QVBoxLayout(dialog)
+        columns=QHBoxLayout()
+        outer.addLayout(columns)
+        form=QFormLayout()
+        key=self.variation_key()
+        saved=json.loads(self.preferences.value(key+'/zones','{}'))
+        items=[]
+        for i in range(self.object_picker.count()):
+            name=self.object_picker.itemData(i)
+            body=self.m.body(name)
+            if (body.jntnum[0]==0 or self.m.jnt_type[body.jntadr[0]]!=mj.mjtJoint.mjJNT_FREE
+                    or body.geomnum[0]==0):continue
+            rgb=self.m.geom_rgba[body.geomadr[0],:3]
+            items.append((name,(self.object_picker.itemText(i),QColor.fromRgbF(*(.30+.70*rgb).tolist()))))
+        preview=PlacementView(self.m,self.d,items,saved,dialog)
+        columns.addWidget(preview,1)
+        columns.addLayout(form)
+        mode=QComboBox()
+        mode.addItems(['Déplacer le groupe','Une zone par objet'])
+        mode.setCurrentIndex(int(self.preferences.value(key+'/individual',False,type=bool)))
+        form.addRow('Placement',mode)
+        selector=QComboBox()
+        for name,(label,_) in items:selector.addItem(label,name)
+        selector.setAccessibleName('Objet à placer')
+        form.addRow('Objet à placer',selector)
+        width,depth=QSpinBox(),QSpinBox()
+        for spin,label in [(width,'Largeur de sa zone'),(depth,'Longueur de sa zone')]:
+            spin.setAccessibleName(label)
+            spin.setRange(*ZONE_LIMITS)
+            spin.setSuffix(' cm')
+            form.addRow(label,spin)
+
+        def show_dimensions(w,d):
+            for spin,value in [(width,w),(depth,d)]:
+                spin.blockSignals(True)
+                spin.setValue(value)
+                spin.blockSignals(False)
+
+        def select():
+            name=selector.currentData()
+            preview.select_object(name)
+            if name:
+                zone=preview.zones[name]
+                show_dimensions(zone['span'],zone['depth'])
+
+        def resize():
+            if selector.currentData():
+                preview.zones[selector.currentData()].update(span=width.value(),depth=depth.value())
+                preview.update()
+
+        def change_mode():
+            preview.active=bool(items and mode.currentIndex())
+            preview.update()
+            for widget in (width,depth,selector):widget.setEnabled(preview.active)
+
+        width.valueChanged.connect(resize)
+        depth.valueChanged.connect(resize)
+        selector.currentIndexChanged.connect(select)
+        preview.zone_selected.connect(lambda name:selector.setCurrentIndex(selector.findData(name)))
+        preview.zone_resized.connect(show_dimensions)
+        mode.currentIndexChanged.connect(change_mode)
+        select()
+        change_mode()
+        outer.addLayout(row(button('Annuler',dialog.reject),button('Enregistrer',dialog.accept)))
+        dialog.resize(QSize(900,560).boundedTo(self.screen().availableGeometry().size()))
+        try:accepted=dialog.exec()==QDialog.Accepted
+        finally:preview.release_renderer()
+        if accepted:
+            self.preferences.setValue(key+'/individual',bool(mode.currentIndex()))
+            self.preferences.setValue(key+'/zones',json.dumps(preview.zones))
+            if mode.currentIndex():self.vary.setChecked(True)
+
     def layout_key(self,base):
         if self.scenes.currentData()==base:
             return self.scenes.currentData(Qt.UserRole+1) or base
@@ -1272,6 +1357,16 @@ class App(QWidget):
         except (ValueError,RuntimeError,sqlite3.Error) as error:
             self.state.setText(str(error))
             return
+        pref=self.variation_key()+'/zones'
+        zones=json.loads(self.preferences.value(pref,'{}'))
+        if zones:
+            zones.pop(name,None)
+            if index is not None:
+                for old_index in range(index+1,len(self.layout_state['added'])):
+                    kind=self.layout_state['added'][old_index][0]
+                    zone=zones.pop(scene_objects.added_name(kind,old_index),None)
+                    if zone is not None:zones[scene_objects.added_name(kind,old_index-1)]=zone
+            self.preferences.setValue(pref,json.dumps(zones))
         self.change(layout=layout)
         if self.bots.findData(bot)>=0:self.bots.setCurrentIndex(self.bots.findData(bot))
         self.cam.azimuth,self.cam.elevation,self.cam.distance,self.cam.lookat[:]=camera
@@ -2302,7 +2397,7 @@ class App(QWidget):
             predictive_model=None
             if lessons.uses_predictive_vision(lesson):
                 _,predictive_model=self.brains.load_predictive(self.brain_id)
-            self.manager.start(self.key,self.rig.prefix=='b_',enabled,1 if single else limit,self.until.isChecked(),lesson,live,seed,self.views.value(),request or (item['name'] if item else BUILTIN_NAME),key,item,layout=layout,continuous_policy=self.brains.motor_policy(self.brain_id) if motor_policy.enabled(lesson) else None,learn_motor=partial(self.brains.learn_motor,self.brain_id) if motor_policy.enabled(lesson) else None,approach_policy=self.brains.approach_policy(self.brain_id) if approach else None,learn_approach=partial(self.brains.learn_approach,self.brain_id) if approach else None,parallel=self.parallel.value(),sync_frames=live,world_policy=self.brains.world_policy(self.brain_id) if world else None,learn_world=partial(self.brains.learn_world,self.brain_id) if world else None,grasp_policy=self.brains.grasp_policy(self.brain_id) if neural else None,learn_grasp=partial(self.brains.learn_grasp,self.brain_id) if neural else None,notes=self.notes.toPlainText().strip(),adjustments=adjustments,interpreter=self.interpreter_revision(),model_name=getattr(self,'last_model',''),testing=single,motor_model=motor_model,vision_model=vision_model,predictive_model=predictive_model,learn_predictive=partial(self.brains.learn_predictive,self.brain_id),trial_seconds=self.trial_seconds.value(),room=self.layout_key(self.key),varied=self.vary.isChecked(),initial_state={name:getattr(self.d,name).tolist() for name in ('qpos','qvel','ctrl')} if world or single or self.vary.isChecked() or self.arm_prepared else None)
+            self.manager.start(self.key,self.rig.prefix=='b_',enabled,1 if single else limit,self.until.isChecked(),lesson,live,seed,self.views.value(),request or (item['name'] if item else BUILTIN_NAME),key,item,layout=layout,continuous_policy=self.brains.motor_policy(self.brain_id) if motor_policy.enabled(lesson) else None,learn_motor=partial(self.brains.learn_motor,self.brain_id) if motor_policy.enabled(lesson) else None,approach_policy=self.brains.approach_policy(self.brain_id) if approach else None,learn_approach=partial(self.brains.learn_approach,self.brain_id) if approach else None,parallel=self.parallel.value(),sync_frames=live,world_policy=self.brains.world_policy(self.brain_id) if world else None,learn_world=partial(self.brains.learn_world,self.brain_id) if world else None,grasp_policy=self.brains.grasp_policy(self.brain_id) if neural else None,learn_grasp=partial(self.brains.learn_grasp,self.brain_id) if neural else None,notes=self.notes.toPlainText().strip(),adjustments=adjustments,interpreter=self.interpreter_revision(),model_name=getattr(self,'last_model',''),testing=single,motor_model=motor_model,vision_model=vision_model,predictive_model=predictive_model,learn_predictive=partial(self.brains.learn_predictive,self.brain_id),trial_seconds=self.trial_seconds.value(),room=self.layout_key(self.key),varied=self.vary.isChecked(),object_zones=self.training_zones(),initial_state={name:getattr(self.d,name).tolist() for name in ('qpos','qvel','ctrl')} if world or single or self.vary.isChecked() or self.arm_prepared else None)
             self.manager.run['object_catalog']=object_catalog
             self.manager.run['visual_positions_cm']=getattr(self,'language_request',{}).get('visual_positions_cm',{})
             self.stop_archive()
@@ -2433,6 +2528,7 @@ class App(QWidget):
             self.update_height_controls()
             self.object_menu.menuAction().setEnabled(bool(can_place))
             self.vary.setEnabled(editable)
+            self.edit_zones.setEnabled(editable)
             if self.tabs.currentWidget()!=self.direct and not (self.tabs.currentIndex()==0 and self.trace_play):
                 self.judgment.update_trials([])
             showing_live=bool(busy and self.tabs.currentWidget()==self.direct)

@@ -7,7 +7,7 @@ import sqlite3
 import hashlib, json, math, os, random, secrets, socket, ssl, threading, time
 from pathlib import Path
 from entrainement.physics import VERSION, SCENES, scene_model
-from application_mac.scene_practice import PracticeRoom
+from application_mac.scene_practice import PracticeRoom,RectangleRoom
 from entrainement import human_judgment
 from entrainement import grasp_network
 from entrainement import approach_network
@@ -32,7 +32,7 @@ class Coordinator:
         self.key=secrets.token_urlsafe(24)
         self.rng=random.Random()
 
-    def start(self,scene,second,allowed,limit,until,lesson=None,live=False,seed=None,views=2,request="",action=None,item=None,layout=None,parallel=0,notes='',adjustments=None,interpreter=None,model_name='',testing=False,initial_state=None,motor_model=None,vision_model=None,predictive_model=None,learn_predictive=None,trial_seconds=0,varied=False,room=None,grasp_policy=None,learn_grasp=None,world_policy=None,learn_world=None,sync_frames=False,approach_policy=None,learn_approach=None,continuous_policy=None,learn_motor=None):
+    def start(self,scene,second,allowed,limit,until,lesson=None,live=False,seed=None,views=2,request="",action=None,item=None,layout=None,parallel=0,notes='',adjustments=None,interpreter=None,model_name='',testing=False,initial_state=None,motor_model=None,vision_model=None,predictive_model=None,learn_predictive=None,trial_seconds=0,varied=False,room=None,grasp_policy=None,learn_grasp=None,world_policy=None,learn_world=None,sync_frames=False,approach_policy=None,learn_approach=None,continuous_policy=None,learn_motor=None,object_zones=None):
         if type(trial_seconds) is not int or not 0<=trial_seconds<=300:raise ValueError("Durée d’essai incorrecte")
         adjustments=coaching.validate(adjustments)
         model=scene_model(scene,layout)
@@ -101,7 +101,10 @@ class Coordinator:
                           lesson=lesson,live=live,views=max(1,min(4,int(views))),request=request,frames={},display_id=0,correction=None,seed=seed,started=time.monotonic(),participated=set(),completed=0,issued=0,wins=0,best=None,best_ok=False,leases={},retry=deque(),counts={},error='',last_batch=None)
 
             run.update(angles=angles,angle_best=None,angle_index=angle_index,angles_done=angles_done,angle_series=series if angles else None)
-            practice=PracticeRoom(model,initial_state) if varied and not angles and not testing and initial_state else None
+            practice=None
+            if varied and not angles and not testing and initial_state:
+                practice=(RectangleRoom(model,initial_state,object_zones,(layout or {}).get('scale',1.))
+                          if object_zones is not None else PracticeRoom(model,initial_state))
             run.update(practice=practice if practice and practice.objects else None,groups={},validated=None,variant_passes=0)
             run['learn_motor']=None if testing else learn_motor
             run['learn_approach']=None if testing else learn_approach
@@ -292,7 +295,11 @@ class Coordinator:
             if variant is not None:
                 group_id,index=variant
                 group=r['groups'][group_id]
-                state,places,scale=r['practice'].variant(group['seed'],index)
+                try:
+                    state,places,scale=r['practice'].variant(group['seed'],index)
+                except ValueError as error:
+                    r.update(active=False,error=str(error))
+                    return {}
                 layout=dict(layout,scale=scale)
                 job_lesson=group['policy']
                 if job_lesson:
